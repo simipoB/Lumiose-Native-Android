@@ -4216,7 +4216,7 @@ static const prog_t *bind_stages(const prog_t *p, int stages) {
 void mtl_prog_release(prog_t *p) { (void)p; }   // programs are kept (keyed by serial; a released one is never looked up again)
 
 // ================= Render passes =================
-static struct { int open; uint32_t cfmt[8], dfmt, sfmt, samples, tw, th; int hd, hs, ncolor; uint32_t layers; uint64_t dkey, skey; int dnone, snone, dwrote, swrote, dtest; uint32_t b10; } P;   // dkey..: skip stores   // dtest: a draw tested depth or stencil (seg_record_prim's LOAD_OP_NONE)   // layers: a layered pass (a 3D target's slices) when > 1   // b10: colour targets that are R11G11B10F's RGBA16F stand-in (bit i: colour i, DM_VK_B10_AS_RGBA16)
+static struct { int open; uint32_t cfmt[8], dfmt, sfmt, samples, tw, th; int hd, hs, ncolor, dsq; uint32_t layers; uint64_t dkey, skey; int dnone, snone, dwrote, swrote, dtest; uint32_t b10; } P;   // dkey..: skip stores   // dtest: a draw tested depth or stencil (seg_record_prim's LOAD_OP_NONE)   // layers: a layered pass (a 3D target's slices) when > 1   // b10: colour targets that are R11G11B10F's RGBA16F stand-in (bit i: colour i, DM_VK_B10_AS_RGBA16)
 // DM_VK_PROF: what ended each open pass (0 a new render target, 1 a uniform update, 2 a buffer copy, 3 a buffer fill), and the cost of opening one split into its
 //   attachment views, the barrier before it and the driver's begin (g_pb_ns); g_brk_other: any work outside a pass that ended one (the causes above included)
 static uint64_t g_brk[4], g_pb_ns[3], g_brk_other;
@@ -4675,7 +4675,7 @@ static int pass_begin(void) {
                 sa.storeOp = sk_on() && sk_attach(x, dl, dy, 3, 9, R.clear_s) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : dso; skey = sk_on() ? g_sk_last : sk_key(9);
                 if (sa.storeOp == VK_ATTACHMENT_STORE_OP_STORE && g_store_none && sk_ro(skey, R.clear_s)) { sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE; snone = 1; }
                 sa.loadOp = R.clear_s ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; sa.clearValue.depthStencil.stencil = R.cs; P.hs = 1; P.sfmt = (uint32_t)x->fmt; }
-            P.samples = x->samples; if (w < tw) tw = w; if (h < th) th = h; any = 1; x->hp_stamp = g_hp_seq + 1;
+            P.samples = x->samples; P.dsq = x->w == x->h; if (w < tw) tw = w; if (h < th) th = h; any = 1; x->hp_stamp = g_hp_seq + 1;   // (dsq: a square depth target, depth_clamp_here)
             xf_x = x; xf_clr = (!(x->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) || (P.hd && R.clear_d)) && (!(x->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) || (P.hs && R.clear_s));
             if (atomic_load(&g_fgr.on) && fgn < 9) { if (P.hd) fga[fgn++] = (fgr_attin){ x, x->w, x->h, (uint32_t)x->fmt, (uint16_t)dl, (uint16_t)dy, 8, (uint8_t)(da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR), rp_store_code(da.storeOp) };
                 if (P.hs) fga[fgn++] = (fgr_attin){ x, x->w, x->h, (uint32_t)x->fmt, (uint16_t)dl, (uint16_t)dy, 9, (uint8_t)(sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR), rp_store_code(sa.storeOp) }; }
@@ -5082,7 +5082,36 @@ static int apso_on(void) {
 }
 static int64_t apso_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000LL + t.tv_nsec; }
 // waits (within what is left of this frame's budget) for a queued pipeline (pend: g_pso_pend, or g_pso_pend_s for a key with draw state); 1 when it is built
+// A draw of a handful of vertices whose pipeline is still being built - a full-screen pass: post-processing, a menu's backdrop, the composite into the window image -
+// waits past the frame's budget instead of being skipped: skipping one left the whole frame black (Pokémon Legends: Z-A: a black flash as a menu opened or closed;
+// ZA Recomp, MIT, runtime/nvn/vulkan/exec.c). Not a blended one (an effect drawn over what is there) nor a quad tested against the scene's depth (an effect in the
+// world): skipped, those are missing for a frame, never the frame. Up to DM_VK_FULLSCREEN_WAIT_MS a frame (default 250 for Lumiose Native, 0 = as before for the
+// others): past it skipped as any draw, so a build that hangs costs frames, not the game
+static int g_apso_must; static _Atomic int64_t g_apso_must_ns; static int64_t g_apso_must_frame_ns = -1;
+static int fullscreen_draw(const p_draw *dw, const p_draw_idx *di) {
+    if (g_apso_must_frame_ns < 0) { const char *e = getenv("DM_VK_FULLSCREEN_WAIT_MS"); g_apso_must_frame_ns = (e ? atoi(e) : DM_PORT_LUMIOSE ? 250 : 0) * 1000000LL; if (g_apso_must_frame_ns < 0) g_apso_must_frame_ns = 0;
+                                    atomic_store(&g_apso_must_ns, g_apso_must_frame_ns); }
+    if (!g_apso_must_frame_ns) return 0;
+    long n = dw ? (dw->ind || dw->mdi_cnt ? 99 : dw->count) : di ? (di->ind || di->mdi_cnt ? 99 : di->count) : 99;
+    if (n <= 0 || n > 6) return 0;
+    if (P.ncolor && (S.color.blend_en & ((1u << P.ncolor) - 1)) == ((1u << P.ncolor) - 1)) return 0;   // (blended into every colour target)
+    if (n > 3 && P.hd && S.ds.dt && S.ds.df != NVN_DEPTH_FUNC_ALWAYS) return 0;                       // (a quad in the world)
+    return 1;
+}
 static int apso_wait_in(nvn_hmap *pend, const void *k) {
+    if (g_apso_must) {   // (fullscreen_draw: its own budget)
+        int64_t left = atomic_load(&g_apso_must_ns); if (left <= 0) return 0;
+        int64_t t0 = apso_now(); int done = 0;
+        for (;;) {
+            pthread_mutex_lock(&g_psomu); done = !nvn_hm_get(pend, k); pthread_mutex_unlock(&g_psomu);
+            if (done || apso_now() - t0 >= left) break;
+            struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); int64_t ns = dl.tv_nsec + 2000000; dl.tv_sec += ns / 1000000000LL; dl.tv_nsec = ns % 1000000000LL;
+            pthread_mutex_lock(&g_apso_mu); pthread_cond_timedwait(&g_apso_dcv, &g_apso_mu, &dl); pthread_mutex_unlock(&g_apso_mu);
+        }
+        int64_t used = apso_now() - t0; atomic_fetch_sub(&g_apso_must_ns, used);
+        { static int logged; if (logged < 8 && used > 20000000) { logged++; VLOG("a full-screen draw waited %.0f ms for its pipeline (%s; DM_VK_FULLSCREEN_WAIT_MS)", used / 1e6, done ? "built" : "still building: skipped"); } }
+        return done;
+    }
     int64_t left = atomic_load(&g_apso_budget_ns); if (left <= 0) return 0;
     int64_t t0 = apso_now(); int done = 0;
     for (;;) {
@@ -5749,6 +5778,26 @@ static VkPipeline pso_make_(vprog *pr, pkey k, const sst *ss) {
     if (r) { VLOG("[RED] graphics pipeline (vertex %s fragment %s) failed: %d", vs->key, fs ? fs->key : "-", r); return VK_NULL_HANDLE; }
     return p;
 }
+// Vertex bindings end where the game's vertex buffer range ends (its BindVertexBuffers size), as the Switch's vertex fetch stops at the stream's limit. Pokémon
+// Legends: Z-A has indexed indirect draws whose index count is another mesh's: the indices run past their vertex buffer into what follows it (matrices, other
+// meshes), and those vertices drew sheets across the screen (ZA Recomp, MIT, runtime/nvn/vulkan/exec.c). Bound to the pool's end, they read it; with the range's
+// size, robustBufferAccess keeps them inside the range. Only with extended dynamic state (vkCmdBindVertexBuffers has no sizes). DM_VK_VB_SIZE=1 / 0;
+// default: on for Lumiose Native, the pool's end for the others (as before)
+static int vb_sizes_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_VB_SIZE"); v = e ? atoi(e) != 0 : DM_PORT_LUMIOSE; } return v; }
+static VkDeviceSize vb_size(int b, VkDeviceSize left) {
+    if (!vb_sizes_on() || b >= 16 || !S.vbuf[b].size) return VK_WHOLE_SIZE;   // (no size: to the pool's end)
+    return S.vbuf[b].size < left ? S.vbuf[b].size : left;
+}
+// The game's depth clamp, in the passes where Vulkan's means the same. Vulkan's clamp also turns off near clipping, and Pokémon Legends: Z-A asks for it in its scene
+// colour passes too: a big mesh with triangles behind the camera spread across the screen as huge dark sheets (ZA Recomp, MIT, runtime/nvn/vulkan/exec.c draw_). So
+// clamped in depth-only passes (shadow maps: casters past the light's planes), in passes without depth (UI quads outside the depth range) and in colour passes onto
+// a square depth target (Z-A's sun shadow cascades, 1024x1024 x 3 with an 8-bit colour target beside: unclamped, buildings past the nearest cascade's planes lost
+// their shadows), not in other colour passes with depth. DM_VK_CLAMP_COLOR=1: in every pass, as before; default: the rule for Lumiose Native, every pass for the others
+static int depth_clamp_here(void) {
+    static int all = -1; if (all < 0) { const char *e = getenv("DM_VK_CLAMP_COLOR"); all = e ? atoi(e) != 0 : !DM_PORT_LUMIOSE; }
+    return all || !P.ncolor || !P.hd || P.dsq;
+}
+int nvn_port_lumiose(void) { return DM_PORT_LUMIOSE; }   // (hle_nvn.c: its Lumiose Native defaults; game_profile.h is this file's)
 // vbm: the vertex bindings the pipeline reads (bit 16: the zeros of unbound attributes), so the draw binds and looks up only those
 static VkPipeline pso_get(vprog *pr, VkPrimitiveTopology topo, uint32_t *vbm) {
     vshader *vs = pr->sh[0], *fs = pr->sh[1];
@@ -5756,7 +5805,7 @@ static VkPipeline pso_get(vprog *pr, VkPrimitiveTopology topo, uint32_t *vbm) {
     for (int i = 0; i < 5; i++) k.sh[i] = pr->sh[i];
     memcpy(k.cfmt, P.cfmt, sizeof k.cfmt); k.dfmt = P.hd ? P.dfmt : 0; k.sfmt = P.hs ? P.sfmt : 0; k.samples = (uint8_t)P.samples; k.b10 = (uint8_t)P.b10;
     k.chmask = S.chmask.mask; k.blend_en = (uint8_t)S.color.blend_en; for (int i = 0; i < 8; i++) if (k.cfmt[i]) k.blend[i] = S.blend[i];
-    k.a2c = S.ms.a2c; k.poly = S.poly.mode == NVN_POLYGON_MODE_LINE ? 1 : S.poly.mode == NVN_POLYGON_MODE_POINT ? 2 : 0; k.clamp = (uint8_t)!!S.depth_clamp; k.topo = (uint8_t)topo_class(topo);
+    k.a2c = S.ms.a2c; k.poly = S.poly.mode == NVN_POLYGON_MODE_LINE ? 1 : S.poly.mode == NVN_POLYGON_MODE_POINT ? 2 : 0; k.clamp = (uint8_t)(S.depth_clamp && depth_clamp_here()); k.topo = (uint8_t)topo_class(topo);
     k.logic_en = S.color.logic_op != NVN_LOGIC_OP_COPY; k.logic_op = (uint8_t)S.color.logic_op; k.depth_zero = (uint8_t)atomic_load(&g_depth_zero); k.yflip = (uint8_t)(g_yflip && !atomic_load(&g_origin_ll)); k.discard = (uint8_t)!!S.rast_discard;
     if (P_tf && g_tf_pts > 0) { k.discard = 0; k.tfpts = (uint8_t)P.ncolor; }   // (a capture drawn as points: tf_points.h)
     k.ds_swap = (uint8_t)g_ds_swap;
@@ -5920,7 +5969,7 @@ static struct {
     VkCommandBuffer cb; uint64_t epoch, gen;   // where and when the values below were sent (sh_sync)
     uint32_t have;                             // SH_*: the dynamic states that hold a known value
     VkViewport vp; VkRect2D sc; uint32_t cull, front, topo, dt, dw, dcmp, st, sop[2][4], cmask[2], wmask[2], ref[2]; float bias[3], blend[4];
-    VkBuffer vb[17]; VkDeviceSize vo[17], vs[17]; uint32_t vb_have;   // the vertex bindings, by binding
+    VkBuffer vb[17]; VkDeviceSize vo[17], vs[17], vz[17]; uint32_t vb_have;   // the vertex bindings, by binding (vz: their sizes, vb_size)
     VkBuffer ib; VkDeviceSize io; VkIndexType it; int ib_have;
     VkPipelineLayout dpl; uint64_t dstamp;     // the layout descriptors were last pushed with; an entry of d holds what the driver has while its stamp is dstamp
     dsh_ent d[DSH_N];
@@ -6273,7 +6322,7 @@ static void draw_(const p_draw *dw, const p_draw_idx *di, uint64_t *mark) {
     int prim = dw ? dw->prim : di->prim; VkPrimitiveTopology topo = topo_of(prim);
     if (tfcap && g_tf_pts > 0) topo = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;   // (a capture as points: one per vertex, tf_points.h)
     uint64_t pp1 = mark ? mono_ns() : 0;
-    uint32_t vbm = 0; VkPipeline p = pso_get(pr, topo, &vbm); if (!p) return;
+    g_apso_must = fullscreen_draw(dw, di); uint32_t vbm = 0; VkPipeline p = pso_get(pr, topo, &vbm); g_apso_must = 0; if (!p) return;
     if (mark) { g_vp_pass += pp1 - pp0; g_vp_pso += mono_ns() - pp1; }   // (DM_VK_PROF: the "pass + pipeline" stage split)
     if (TD_TRACE) VLOG("[trace] draw vs %s fs %s blend_en %#x", pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-", (unsigned)S.color.blend_en);
     VkCommandBuffer cb = CB(); if (mark) mark[1] = mono_ns();
@@ -6338,34 +6387,34 @@ static void draw_(const p_draw *dw, const p_draw_idx *di, uint64_t *mark) {
     #undef SH_SEND
     // vertex streams: the pool buffers at their addresses, strides from the stream state; binding 16 = zeros for unbound attributes
     if (!sh) {   // (all 17, looked up and bound for every draw: DM_VK_STATE_SHADOW=0, and transform feedback captures)
-    VkBuffer vb[17]; VkDeviceSize vo[17], vs_[17];
-    for (int s_ = 0; s_ < 16; s_++) { VkBuffer b; VkDeviceSize o;
-        if (S.vbuf[s_].address && pool_buf(S.vbuf[s_].address, 1, &b, &o, NULL)) { vb[s_] = b; vo[s_] = o; } else { vb[s_] = g_zero_buf; vo[s_] = 0; }
+    VkBuffer vb[17]; VkDeviceSize vo[17], vs_[17], vz[17];
+    for (int s_ = 0; s_ < 16; s_++) { VkBuffer b; VkDeviceSize o, left;
+        if (S.vbuf[s_].address && pool_buf(S.vbuf[s_].address, 1, &b, &o, &left)) { vb[s_] = b; vo[s_] = o; vz[s_] = vb_size(s_, left); } else { vb[s_] = g_zero_buf; vo[s_] = 0; vz[s_] = VK_WHOLE_SIZE; }
         vs_[s_] = S.stream[s_].stride; }
-    vb[16] = g_zero_buf; vo[16] = 0; vs_[16] = 0;
-    if (g_eds) vkCmdBindVertexBuffers2(cb, 0, 17, vb, vo, NULL, vs_);
+    vb[16] = g_zero_buf; vo[16] = 0; vs_[16] = 0; vz[16] = VK_WHOLE_SIZE;
+    if (g_eds) vkCmdBindVertexBuffers2(cb, 0, 17, vb, vo, vb_sizes_on() ? vz : NULL, vs_);
     else vkCmdBindVertexBuffers(cb, 0, 17, vb, vo);   // (the strides are in the pipeline: sst)
     g_sh_sent += cnt; if (cnt) { g_sh_vb_all += 17; g_sh_vb_sent += 17; }
     } else {   // only the bindings the pipeline reads (vbm, from pso_get), looked up under one lock, and bound only where they changed: one call over the changed span
-    VkBuffer vb[17]; VkDeviceSize vo[17], vs_[17]; uint32_t chg = 0;
+    VkBuffer vb[17]; VkDeviceSize vo[17], vs_[17], vz[17]; uint32_t chg = 0;
     for (int b = 0; b < 16; b++) if ((vbm >> b & 1) && S.vbuf[b].address) GOLDEN_MEM(S.vbuf[b].address, 1);   // (as pool_buf notes them for a golden recording)
     pthread_mutex_lock(&g_mu);
     for (int b = 0; b < 17; b++) { if (!(vbm >> b & 1)) continue;
         int i = b < 16 && S.vbuf[b].address ? pool_find(S.vbuf[b].address, 1) : -1;
         if (i >= 0) pool_use_locked(i);   // (backed now if the GPU never read it as a buffer: as pool_buf does)
-        if (i >= 0) { vb[b] = g_pools[i].buf; vo[b] = S.vbuf[b].address - g_pools[i].base; } else { vb[b] = g_zero_buf; vo[b] = 0; }
+        if (i >= 0) { vb[b] = g_pools[i].buf; vo[b] = S.vbuf[b].address - g_pools[i].base; vz[b] = vb_size(b, g_pools[i].base + g_pools[i].size - S.vbuf[b].address); } else { vb[b] = g_zero_buf; vo[b] = 0; vz[b] = VK_WHOLE_SIZE; }
         vs_[b] = b < 16 ? S.stream[b].stride : 0; }
     pthread_mutex_unlock(&g_mu);
     for (int b = 0; b < 17; b++) if (vbm >> b & 1) { g_sh_vb_all++;
-        if (!(SH.vb_have >> b & 1) || SH.vb[b] != vb[b] || SH.vo[b] != vo[b] || (g_eds && SH.vs[b] != vs_[b])) chg |= 1u << b; }
+        if (!(SH.vb_have >> b & 1) || SH.vb[b] != vb[b] || SH.vo[b] != vo[b] || (g_eds && (SH.vs[b] != vs_[b] || SH.vz[b] != vz[b]))) chg |= 1u << b; }
     if (!chg) g_sh_skip++;
     else {
         int lo = __builtin_ctz(chg), hi = 31 - __builtin_clz(chg);
         for (int b = lo; b <= hi; b++) if (!(chg >> b & 1)) {   // (between two that changed: what the driver has already, or zeros where it has nothing the pipeline reads)
-            if (SH.vb_have >> b & 1) { vb[b] = SH.vb[b]; vo[b] = SH.vo[b]; vs_[b] = SH.vs[b]; } else { vb[b] = g_zero_buf; vo[b] = 0; vs_[b] = 0; } }
-        if (g_eds) vkCmdBindVertexBuffers2(cb, (uint32_t)lo, (uint32_t)(hi - lo + 1), vb + lo, vo + lo, NULL, vs_ + lo);
+            if (SH.vb_have >> b & 1) { vb[b] = SH.vb[b]; vo[b] = SH.vo[b]; vs_[b] = SH.vs[b]; vz[b] = SH.vz[b]; } else { vb[b] = g_zero_buf; vo[b] = 0; vs_[b] = 0; vz[b] = VK_WHOLE_SIZE; } }
+        if (g_eds) vkCmdBindVertexBuffers2(cb, (uint32_t)lo, (uint32_t)(hi - lo + 1), vb + lo, vo + lo, vb_sizes_on() ? vz + lo : NULL, vs_ + lo);
         else vkCmdBindVertexBuffers(cb, (uint32_t)lo, (uint32_t)(hi - lo + 1), vb + lo, vo + lo);
-        for (int b = lo; b <= hi; b++) { SH.vb[b] = vb[b]; SH.vo[b] = vo[b]; SH.vs[b] = vs_[b]; SH.vb_have |= 1u << b; }
+        for (int b = lo; b <= hi; b++) { SH.vb[b] = vb[b]; SH.vo[b] = vo[b]; SH.vs[b] = vs_[b]; SH.vz[b] = vz[b]; SH.vb_have |= 1u << b; }
         g_sh_vb_sent += (uint64_t)__builtin_popcount(chg); g_sh_sent++;
     }
     }
@@ -8843,6 +8892,7 @@ uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
                                      (unsigned long long)g_stat_draws, (unsigned long long)g_pkg_uploads, (unsigned long long)g_pkg_reuploads, g_up_bytes / 1048576.0,
                                      g_bcgpu ? (snprintf(g_bc_line, sizeof g_bc_line, "; BC layer: %llu levels, %llu copies", (unsigned long long)g_bc_gpu_levels, (unsigned long long)g_bc_gpu_copies), g_bc_line) : "");
     atomic_store(&g_apso_budget_ns, g_apso_frame_ns);   // (each frame's wait for pipelines being built: apso_wait)
+    if (g_apso_must_frame_ns > 0) atomic_store(&g_apso_must_ns, g_apso_must_frame_ns);   // (and the full-screen draws': fullscreen_draw)
     if (n % 300 == 0 && atomic_load(&g_apso_done) + atomic_load(&g_apso_skipped)) VLOG("present %llu: pipelines built in the background %llu, draws skipped waiting for one %llu (DM_VK_ASYNC_PSO)", (unsigned long long)n, (unsigned long long)atomic_load(&g_apso_done), (unsigned long long)atomic_load(&g_apso_skipped));
     if (n % 300 == 0 && g_pass_resumed) VLOG("present %llu: %llu target changes kept their open pass (DM_VK_PASS_DEFER)", (unsigned long long)n, (unsigned long long)g_pass_resumed);
     if (n % 300 == 0) VLOG("present %llu: passes left out so far: clear-only passes folded %llu (depth clears kept %llu: taken by the next pass's load op %llu, replaced by a second clear %llu, "

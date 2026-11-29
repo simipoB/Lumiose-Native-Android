@@ -780,8 +780,37 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     return (NVNcommandHandle)o->begin;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
-NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
+static void call_lists(NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
     for (int i = 0; i < n; i++) { uint8_t *p = cmd_alloc(CB(c), 16); put_hdr(p, OP_CALL, 16); memcpy(p + 8, &h[i], 8); }
+}
+// CopyCommands COPIES the lists into this command buffer; CallCommands only calls them. Pokémon Legends: Z-A records new commands into a copied list's memory right
+// after copying it: recorded as a call, the submission replayed whatever had been written there since (ZA Recomp, MIT, runtime/nvn/cmdbuf.c: draws with another
+// list's index buffers, stretched sheets and beams). Copied here record by record, following the lists' jumps to their end; calls inside them stay calls. A record
+// can point into itself (tex_snap: the texture snapshots after the record struct), so every 8-byte word holding an address inside the source record is moved to
+// the copy. DM_NVN_COPYCMDS=1 / 0: copy / call in place (as before); default: copy for Lumiose Native only, until the other ports are checked with it
+__attribute__((weak)) int nvn_port_lumiose(void) { return 0; }   // (nvn_vk.c's answers from its game profile; the null and Metal builds have none)
+static int copycmds_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_COPYCMDS"); v = e ? atoi(e) != 0 : nvn_port_lumiose(); } return v; }
+static void copy_list(cmd_t *o, const uint8_t *p) {
+    for (int guard = 0; p && guard < 1 << 22; guard++) {
+        op_hdr h; memcpy(&h, p, sizeof h);
+        if (h.op == OP_END) return;
+        if (h.op == OP_JUMP) { memcpy(&p, p + 8, 8); continue; }
+        if (h.size < 8 || (h.size & 7)) { static int red; if (red++ < 4) LOG("[RED] CopyCommands: a record of size %u (op %u) in a copied list: its rest left out", h.size, h.op); return; }
+        if (h.op != OP_BEGIN) {
+            uint8_t *d = cmd_alloc(o, h.size); memcpy(d, p, h.size); put_hdr(d, h.op, h.size);
+            for (uint32_t w = 8; w + 8 <= h.size; w += 8) {
+                uintptr_t v; memcpy(&v, d + w, 8);
+                if (v >= (uintptr_t)p + 8 && v < (uintptr_t)p + h.size) { v = v - (uintptr_t)p + (uintptr_t)d; memcpy(d + w, &v, 8); }
+            }
+        }
+        p += h.size;
+    }
+    static int red; if (red++ < 4) LOG("[RED] CopyCommands: a copied list with no end");
+}
+NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) {
+    if (!copycmds_on()) { call_lists(c, n, h); return; }
+    static int logged; if (!logged++) LOG("[nvn] CopyCommands: %d list(s) copied into the command buffer (DM_NVN_COPYCMDS=0: called in place)", n);
+    for (int i = 0; i < n; i++) copy_list(CB(c), (const uint8_t *)(uintptr_t)h[i]);
 }
 NVN(nvnCommandBufferSignalEvent, void, NVNcommandBuffer *c, const NVNevent *e, NVNeventSignalMode m, NVNeventSignalLocation loc, int flags, uint32_t v) {
     (void)loc; (void)flags;
@@ -2302,7 +2331,7 @@ NVN_NOPROTO(nvnProgramSetShadersExt, NVNboolean, NVNprogram *p, int n, const sha
 // Singular / combined forms → plural / separate forms; state the replay layer does not have yet (conditional render, depth bounds, ...) is logged once and drawing continues (better to over-draw than to drop).
 #include "../tex/nvn_deswizzle.h"
 
-NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { h_nvnCommandBufferCopyCommands(c, n, h); }   // the replay layer treats CALL and COPY alike
+NVN(nvnCommandBufferCallCommands, void, NVNcommandBuffer *c, int n, const NVNcommandHandle *h) { call_lists(c, n, h); }   // (CopyCommands copies: see there)
 // Combined texture handle (texture id | sampler id << 20) is recorded into the texture slot as is: the replay layer takes the texture from the low 20 bits and the sampler from the high bits (nvn_mtl.m NVN_RB_SAMPT)
 NVN(nvnCommandBufferBindTexture, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNtextureHandle h) { uint64_t v = (uint64_t)h; bind_handles(c, OP_BIND_TEX, st, i, 1, &v); }
 // "Deferred" binding: the GPU reads the handles h points to when it executes this command, not at recording. The per-texture binding of The Legend of Zelda: Breath of the Wild's engine (main+0xec2e64) always uses it,
