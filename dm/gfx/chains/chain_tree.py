@@ -28,7 +28,7 @@ GENS = {
     'pre-fmz-drawp': 'pre-fmz with one change in Program.cs: QueryHasConstantBufferDrawParameters answers true, so vertex shaders read gl_BaseInstance / gl_BaseVertex / gl_DrawID '
                      '(indirect draws of GPU-culled objects: buildings, rocks, walls, trees); Paldea Native ships it from 1.01 on',
     'pre-fmz-drawp-sg': 'pre-fmz-drawp with one more change in Program.cs: QueryHostSubgroupSize answers 128, so 32-lane warp code (vote, ballot, shuffle, lane masks: '
-                        'GPU culling) is emulated inside the subgroup instead of mapped onto it, right on 32-, 64- and 128-lane GPUs (Adreno); Lumiose Native',
+                        'GPU culling) is emulated inside the subgroup instead of mapped onto it, right on 32-, 64- and 128-lane GPUs (Adreno); Lumiose Native, Paldea Native',
 }
 
 
