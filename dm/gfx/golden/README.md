@@ -48,6 +48,7 @@ cd ../gfx/golden
 python3 golden_check.py synth                                  # the round trip without a phone (Shield's title)
 python3 golden_check.py b10                                    # the Mali float-target tests (R11G11B10F), below
 python3 golden_check.py mali                                   # the Mali white-screen check and its ladder over successive starts, below
+DM_VK_OCCLUSION=1 GOLDEN_SYNTH_OCC=1 DM_VK_ASYNC_PSO=0 ../../pc/out/pc-01008DB008C2C000/golden_synth /tmp/gocc   # occlusion queries: hidden 0, visible exact, totals carry over (exit 0 / 3)
 python3 golden_check.py synth --title 0100ABF008968000 --out /tmp/gsyn-sword   # the same frame as Sword's
 python3 golden_check.py run   ~/galar-golden-data/swsh         # every recording in the folder: PASS / FAIL / NEW / ERROR, exit 0 / 1 / 2
 python3 golden_check.py accept ~/galar-golden-data/swsh [name] # this run's pictures become <name>.expected.png

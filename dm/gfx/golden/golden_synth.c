@@ -396,6 +396,34 @@ int main(int argc, char **argv) {
     submit(cmd_end());
     present(Wt);
     mtl_finish();
+    { const char *e = getenv("GOLDEN_SYNTH_OCC"); if (e && atoi(e) > 0) {   // occlusion queries (nvn_vk.c, DM_VK_OCCLUSION=1): samples passed, reset / report as hle_nvn.c records them
+        // a full-window quad writes depth 0.95; A: reset, a triangle behind it (0.99), report: 0. B: reset, one in front (0.5): about 32 % of the window.
+        //   C: one nearer still (0.2), no reset: in a game that resets, draws after a report are not counted, so C is B + nvn_vk.c's OQ_UNSURE (0x10000: reads visible).
+        //   D: a new submission, no reset, no draws: C (the total carries over)
+        const uint64_t TRZ = VB + 0x4000, REP = P + 0x280000; const float zs[3] = { 0.99f, 0.5f, 0.2f };
+        for (int k = 0; k < 3; k++) { float t3[18]; memcpy(t3, tri, sizeof t3); t3[2] = t3[8] = t3[14] = zs[k]; memcpy((void *)(uintptr_t)(TRZ + 0x100 * (uint64_t)k), t3, sizeof t3); }
+        memset((void *)(uintptr_t)REP, 0xcd, 64);
+        #define RESET() do { uint64_t t_ = NVN_COUNTER_TYPE_SAMPLES_PASSED; cmd(OP_RESET_COUNTER, &t_, 8); } while (0)
+        #define REPORT(i) do { uint64_t r_[2] = { NVN_COUNTER_TYPE_SAMPLES_PASSED, REP + 16 * (uint64_t)(i) }; cmd(OP_REPORT_COUNTER, r_, 16); } while (0)
+        p_draw d; memset(&d, 0, sizeof d); d.prim = NVN_DRAW_PRIMITIVE_TRIANGLES; d.count = 3; d.instances = 1;
+        cmd_begin();
+        set_rt(Wt, D); viewport(WW, WH); clear(0.1f, 0.1f, 0.1f); { p_clear_ds c = { 1.0f, 1, 0, 0xff }; cmd(OP_CLEAR_DS, &c, sizeof c); }
+        depth_state(1); program(flat); vlayout(2, fl_fmt, fl_off, 32); vbuf(VB + 0x1000, sizeof quad); draw_idx(6, IB);
+        vlayout(2, fl_fmt, fl_off, 24);
+        RESET(); vbuf(TRZ, 72); cmd(OP_DRAW, &d, sizeof d); REPORT(0);
+        RESET(); vbuf(TRZ + 0x100, 72); cmd(OP_DRAW, &d, sizeof d); REPORT(1);
+        vbuf(TRZ + 0x200, 72); cmd(OP_DRAW, &d, sizeof d); REPORT(2);
+        submit(cmd_end());
+        cmd_begin(); REPORT(3); submit(cmd_end());
+        mtl_finish();
+        #undef RESET
+        #undef REPORT
+        uint64_t v[4]; for (int i = 0; i < 4; i++) memcpy(&v[i], (const void *)(uintptr_t)(REP + 16 * (uint64_t)i), 8);
+        uint64_t px = (uint64_t)WW * WH; int ok = v[0] == 0 && v[1] > px * 28 / 100 && v[1] < px * 36 / 100 && v[2] == v[1] + 0x10000 && v[3] == v[2];
+        SLOG("occlusion check: A %llu (want 0), B %llu (want ~%llu), C %llu (want B + 65536), D %llu (want C): %s", (unsigned long long)v[0], (unsigned long long)v[1],
+             (unsigned long long)(px * 32 / 100), (unsigned long long)v[2], (unsigned long long)v[3], ok ? "PASS" : "FAIL");
+        if (!ok) { fflush(stderr); _exit(3); }
+    } }
     if (g_b10) {   // the CPU's reads, bit for bit: U2 as uploaded; U2 copied into the game's memory by the GPU; L2 as L1's copy left it there; L3 as cleared
         const char *e = getenv("DM_VK_B10_AS_RGBA16"), *pr = getenv("DM_VK_PROBE"), *cc = getenv("DM_VK_B10_CPU_COPY");
         int stand_in = (e && atoi(e) > 0) || (pr && strstr(pr, "f16target")), cpu = stand_in && cc && atoi(cc) > 0;   // (the RGBA16F stand-in; its CPU copy route)

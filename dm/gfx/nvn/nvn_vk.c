@@ -64,6 +64,7 @@
 void dm_crash_note(int in_game) __attribute__((weak));
 #define VDIE(...) do { VLOG("FATAL " __VA_ARGS__); if (dm_crash_note) dm_crash_note(0); abort(); } while (0)
 static int g_red_once[176];
+static int g_oq_precise;   // (occlusion queries: precise counts enabled, set with the device)
 #define RED_ONCE(k, ...) do { if (!g_red_once[k]++) VLOG("[RED] " __VA_ARGS__); } while (0)
 #define VKCHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) VDIE("%s failed: %d (%s:%d)", #x, r_, __FILE__, __LINE__); } while (0)
 #define NTEX 256
@@ -664,6 +665,7 @@ static void mtl_init_(void) {
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext };
     if (!have_f2) { dci.pNext = NULL; dci.pEnabledFeatures = &f2.features; }   // (no Features2 on this driver: features the 1.0 way)
     VKCHECK(vkCreateDevice(g_pd, &dci, NULL, &g_dev));
+    g_oq_precise = f2.features.occlusionQueryPrecise != 0;   // (enabled with the rest: f2 passes every feature as queried)
     dm_boot_mark("Vulkan device made");
     { extern void dm_boot_device_up(void) __attribute__((weak)); if (dm_boot_device_up) dm_boot_device_up(); }   // (android_main.c boot_state: a crash from here on counts as the driver's)
     VK_DEVICE(VK_LOAD_D)
@@ -1560,7 +1562,8 @@ void mtl_alias_drop_pool(const void *pool);   // textures (section below)
 // A submission (mtl_sub_begin … mtl_sub_commit) records into its main command buffer; texture uploads and the first-use setup of new images go into its upload command buffer,
 // submitted just before it. CPU-visible effects (event writes, counter reports) are collected and applied by the completion thread when the GPU has finished the submission,
 // in submission order, before the fence value is published (games wait on either)
-typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; uint32_t q; } post_op;   // (q: the report's GPU timestamp query + 1, report_ts)
+typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; uint32_t q; uint16_t oq0, oqn; uint8_t oqu; } post_op;   // (q: the report's GPU timestamp query + 1, report_ts;
+//   oq0 / oqn / oqu: the occlusion queries this op adds to the samples-passed counter and whether some draws in its window went uncounted, Occlusion queries)
 typedef struct { VkBuffer buf; vmalloc_t a; uint8_t *map; VkDeviceSize used, size; } arena_blk;
 // A held submission whose stores are decided at its flush (DM_VK_FRAME_HOLD=2): its work in pieces, in order. A gap (no pass open: barriers, copies, dispatches) and each
 //   pass's contents are secondary command buffers; the flush records one primary that runs the gaps and, around each pass's secondary, begins and ends the pass with
@@ -1581,6 +1584,7 @@ typedef struct {
     VkDescriptorPool *dp; int ndp, cdp;   // g_nopush: this submission's descriptor pools (dp[cdp] in use), reset when it is reused
     uint64_t frame;                 // the frame it belongs to (GPU time per frame, mtl_gpu_ms)
     uint32_t nrq, rq_pend;           // report_ts: timestamp queries used by its counter reports, and how many wait for the open pass to end
+    uint32_t noq, oq_w0; uint8_t oq_u;   // occlusion queries: used, the first one since the last report or reset, some draws since then not counted (Occlusion queries)
     VkFence vf;                     // without timeline semaphores (g_tlsem 0): the fence its submission signals, waited for by the completion thread
 } sub_t;
 #define NSUB 6
@@ -1689,11 +1693,53 @@ static void wb_apply(sub_t *s) {
     if (wrote) atomic_fetch_add(&g_snapc_wbgen, 1);   // (after the writes: the recording thread's next snapshot lookup drops every copy)
     s->nwb = 0;
 }
+// ---------- Occlusion queries (NVN_COUNTER_TYPE_SAMPLES_PASSED) ----------
+// NVN: samples passed is one running counter on the queue. ResetCounter zeroes it, every draw after adds the samples that passed its depth / stencil tests, and
+//   ReportCounter writes the total at that point (+ a timestamp) once the GPU gets there. Pokémon Legends: Z-A draws six 36-vertex boxes a frame against its depth
+//   pyramid and poses characters it takes for hidden differently (seedds/nxnative's Z-A notes, MIT: with every result 0 their legs folded back), and culls what reads 0.
+//   These were all written as 0xffff (visible): correct-looking, nothing culled.
+// Vulkan: a query cannot span render pass instances, and this engine records passes inline, held in secondaries (DM_VK_FRAME_HOLD) or run as one (DM_VK_PASS_MERGE),
+//   so each counted draw gets a query of its own, begun and ended around its vkCmdDraw* (oq_begin / oq_end in draw_): it is valid in all three. Counting only where a report
+//   can see it: from a reset until the next report (a game that resets), else from the first report on (one that reads end - begin of two reports). OQ_PER queries a
+//   submission; a report adds its window's queries to the total at completion (post_apply, submission order), a submission's end folds the window still open (OQ_FOLD).
+// Never wrongly hidden: a window in which a draw went uncounted (skipped while its pipeline builds, no open pass, the queries used up, drawn while counting was off
+//   after a report) adds OQ_UNSURE samples, so its report reads visible, as before. DM_VK_OCCLUSION=0: every report 0xffff as before; =1 on for every game.
+//   Default: on for Legends: Z-A (Lumiose Native) only, until the other games are checked
+enum { OQ_PER = 256, OQ_UNSURE = 0x10000 };
+enum { OQ_REPORT, OQ_FOLD, OQ_ZERO };   // post_op kind 3 modes: add the window and write the total / only add it / zero the total
+static VkQueryPool g_occq; static int g_oq_precise; static uint64_t g_oq_acc;   // (g_oq_acc: the counter's total, completion thread only)
+static uint64_t g_oq_stat[4];   // reports, unsure reports, queries read, reports that read 0 (the present line's statistics, completion thread)
+static int occlusion_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_OCCLUSION"); v = e ? atoi(e) != 0 : DM_PORT_LUMIOSE; } return v; }
+static void occlusion_init(void) {
+    if (!occlusion_on()) { VLOG("occlusion queries: every report reads visible (DM_VK_OCCLUSION=%s)", getenv("DM_VK_OCCLUSION") ? getenv("DM_VK_OCCLUSION") : "unset: off for this game"); return; }
+    VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = OQ_PER * NSUB };
+    if (vkCreateQueryPool(g_dev, &qi, NULL, &g_occq)) { g_occq = VK_NULL_HANDLE; VLOG("occlusion queries: no query pool, every report reads visible"); return; }
+    VLOG("occlusion queries: the samples the game's draws pass, %s (DM_VK_OCCLUSION=0: every report reads visible)", g_oq_precise ? "counted exactly" : "counted as any / none (no precise occlusion queries on this driver)");
+}
+static int g_oq_cnt, g_oq_resets, g_oq_open, g_oq_issued; static uint32_t g_oq_missed;   // (replay side: see oq_begin)
+static void oq_window(int mode, uint64_t addr, uint32_t q);
+static void oq_apply(sub_t *s, const post_op *o) {   // completion thread, in submission order
+    if (o->mode == OQ_ZERO) { g_oq_acc = 0; return; }
+    uint64_t sum = o->oqu ? OQ_UNSURE : 0;
+    if (o->oqn) { uint64_t r[OQ_PER];
+        VkResult e = vkGetQueryPoolResults(g_dev, g_occq, (uint32_t)(s - g_subs) * OQ_PER + o->oq0, o->oqn, sizeof(uint64_t) * o->oqn, r, 8, VK_QUERY_RESULT_64_BIT);
+        if (e != VK_SUCCESS) { RED_ONCE(166, "occlusion query results not ready at completion (%d): read as visible", e); sum += OQ_UNSURE; }
+        else for (uint32_t i = 0; i < o->oqn; i++) sum += g_oq_precise ? r[i] : r[i] ? 64 : 0;   // (not precise: any samples read as 64, a small box's worth)
+        g_oq_stat[2] += o->oqn; }
+    g_oq_acc += sum;
+    if (o->mode != OQ_REPORT) return;
+    g_oq_stat[0]++; if (o->oqu) g_oq_stat[1]++; if (!g_oq_acc) g_oq_stat[3]++;
+    if (g_oq_stat[0] == 60 || g_oq_stat[0] % 3600 == 0) VLOG("occlusion queries: %llu reports, %llu of them unsure (read visible), %llu read 0 (hidden); %llu draws counted",
+        (unsigned long long)g_oq_stat[0], (unsigned long long)g_oq_stat[1], (unsigned long long)g_oq_stat[3], (unsigned long long)g_oq_stat[2]);
+    uint64_t t = gpu_ticks(); if (o->q && g_rtq) t = report_time(s, o->q, t); else if (t < g_rt_last) t = g_rt_last;
+    uint64_t rec[2] = { g_oq_acc, t }; memcpy((void *)o->addr, rec, sizeof rec);
+}
 static void post_apply(sub_t *s) {
     wb_apply(s);
     for (int i = 0; i < s->npost; i++) {
         post_op *o = &s->post[i];
         if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; }
+        else if (o->kind == 3) oq_apply(s, o);
         else {   // counter report {value, timestamp}: timestamps on the guest's 19.2 MHz clock; occlusion counts are not measured yet (reported as visible)
             uint64_t t = gpu_ticks(); if (o->q && g_rtq) t = report_time(s, o->q, t); else if (t < g_rt_last) t = g_rt_last;   // (report_ts)
             uint64_t rec[2] = { o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? 0xffffu : (o->type == 0 || o->type == 0x10) && !DM_GAME_RENDER_COND ? t : 0, t };
@@ -1784,7 +1830,7 @@ static void completion_start(void) {
         if (g_qf < nq && qp[g_qf].timestampValidBits && g_props.limits.timestampPeriod > 0 && want_ts) {
             VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * NSUB };
             if (vkCreateQueryPool(g_dev, &qi, NULL, &g_tsq)) g_tsq = VK_NULL_HANDLE; g_tsper = g_props.limits.timestampPeriod; } }
-    report_ts_init();
+    report_ts_init(); occlusion_init();
     pthread_t t; pthread_create(&t, NULL, completion_main, NULL); pthread_detach(t);
 }
 uint64_t mtl_last_fence(void) { return g_fence; }
@@ -1866,7 +1912,8 @@ void mtl_sub_begin(void) {
     if (!s->prim) s->prim = s->cb;   // (the submission's own primary: allocated with it)
     s->dec = hold_dec(); s->nsec = 0; s->nseg = 0;
     if (s->dec) seg_gap_begin(s); else { s->cb = s->prim; VKCHECK(vkBeginCommandBuffer(s->cb, &bi)); g_cb_epoch++; }
-    s->nrq = 0; s->rq_pend = 0; if (g_rtq) vkCmdResetQueryPool(s->cb, g_rtq, (uint32_t)(s - g_subs) * RQ_PER, RQ_PER);   // (report_ts: in the primary or the first gap, before any of its writes)
+    s->nrq = 0; s->rq_pend = 0; if (g_rtq) vkCmdResetQueryPool(s->cb, g_rtq, (uint32_t)(s - g_subs) * RQ_PER, RQ_PER);
+    s->noq = s->oq_w0 = 0; s->oq_u = 0; if (g_occq) vkCmdResetQueryPool(s->cb, g_occq, (uint32_t)(s - g_subs) * OQ_PER, OQ_PER);   // (occlusion queries: likewise)   // (report_ts: in the primary or the first gap, before any of its writes)
     if (g_tsq) { int i = (int)(s - g_subs); s->frame = g_frame_no; unsigned k = s->frame % GRING;
         if (atomic_load(&g_gpu[k].frame) != s->frame) { atomic_store(&g_gpu[k].ns, 0); atomic_store(&g_gpu[k].pending, 0); atomic_store(&g_gpu[k].frame, s->frame); }
         atomic_fetch_add(&g_gpu[k].pending, 1);
@@ -2398,6 +2445,7 @@ uint64_t mtl_sub_commit(void) {
     shadow_sync_ordered(s);   // (into the upload command buffer, which runs before this submission's work)
     if (g_tsq) vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_tsq, (uint32_t)(s - g_subs) * 2 + 1);
     if (g_rtq) { report_ts_flush(s->cb, s); vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_rtq, (uint32_t)(s - g_subs) * RQ_PER + RQ_END); }
+    if (g_occq && (s->noq > s->oq_w0 || s->oq_u)) oq_window(OQ_FOLD, 0, 0);   // (occlusion queries: the window still open, added to the total at completion)
     barrier_host(s->cb);
     VKCHECK(vkEndCommandBuffer(s->cb));
     if (s->dec) { seg_push(s, (seg_t){ .pass = 0, .fgp = -1, .cb = s->cb, .work = ~0u }); s->cb = s->prim; g_gap_cb = VK_NULL_HANDLE; }   // (the primary is recorded at the flush: seg_record_prim)
@@ -6102,7 +6150,11 @@ static int shadow_target(const p_set_rt *rt) {
     if (last_is && !logged) { logged = 1; LOG("[nvn] shadows off: draws to the %ux%u depth-only target (target %d, %u layers) are dropped (DM_SHADOWS=off)", t->d.width, t->d.height, t->d.target, t->d.depth); }
     return last_is;
 }
-static void draw(const p_draw *dw, const p_draw_idx *di) {
+static void draw_body(const p_draw *dw, const p_draw_idx *di);
+static void draw(const p_draw *dw, const p_draw_idx *di) {   // (occlusion queries: a counted draw that never reached its draw call leaves its window unsure)
+    g_oq_issued = 0; draw_body(dw, di); if (!g_oq_issued && g_oq_cnt && g_occq && g_sub) g_sub->oq_u = 1;
+}
+static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     if (&dm_shadow_off && dm_shadow_off && R.has_rt && shadow_target(&R.rt)) return;
     static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_DUALSRC"); on = !(e && (!strcmp(e, "off") || !strcmp(e, "keep"))); }
     const blend_st b = S.blend[0];
@@ -6149,6 +6201,22 @@ static int ubd_conflict(const vprog *pr, const p_draw *dw, const p_draw_idx *di)
             if (h->skind == S_UBO && h->sreg < 16 && S.ubo[st][h->sreg].addr) { uint64_t a = S.ubo[st][h->sreg].addr + h->soff; if (ubd_hits(a, a + 4) && !ubd_covers(a, a + 4)) return 1; }
         } }
     return 0;
+}
+// Occlusion queries, replay side (the section above post_apply): counting on, the game has reset the counter, draws since its last report left uncounted, and this draw's
+//   query (begun around each vkCmdDraw* in draw_; g_oq_issued: draw_ reached one, so a draw that returned before drawing makes its window unsure)
+static inline void oq_begin(VkCommandBuffer cb) {
+    g_oq_issued = 1;
+    if (!g_occq || !g_sub) return;
+    if (!g_oq_cnt) { if (g_oq_resets) g_oq_missed++; return; }
+    if (!P.open || g_sub->noq >= OQ_PER) { g_sub->oq_u = 1; return; }
+    vkCmdBeginQuery(cb, g_occq, (uint32_t)(g_sub - g_subs) * OQ_PER + g_sub->noq, g_oq_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); g_oq_open = 1;
+}
+static inline void oq_end(VkCommandBuffer cb) { if (g_oq_open) { vkCmdEndQuery(cb, g_occq, (uint32_t)(g_sub - g_subs) * OQ_PER + g_sub->noq); g_sub->noq++; g_oq_open = 0; } }
+#define OQ(call) do { oq_begin(cb); call; oq_end(cb); } while (0)
+static void oq_window(int mode, uint64_t addr, uint32_t q) {   // the queries since the last report or reset, handed to the completion thread
+    sub_t *s = g_sub; post((post_op){ .kind = 3, .mode = (uint32_t)mode, .addr = addr, .type = NVN_COUNTER_TYPE_SAMPLES_PASSED, .q = q,
+        .oq0 = (uint16_t)s->oq_w0, .oqn = (uint16_t)(s->noq - s->oq_w0), .oqu = (uint8_t)(s->oq_u || (mode == OQ_REPORT && g_oq_missed)) });
+    s->oq_w0 = s->noq; s->oq_u = 0;
 }
 static void draw_(const p_draw *dw, const p_draw_idx *di, uint64_t *mark) {
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di ? di->base_instance : 0);
@@ -6356,19 +6424,19 @@ static void draw_(const p_draw *dw, const p_draw_idx *di, uint64_t *mark) {
         VkBuffer ab; VkDeviceSize ao; uint64_t ind = dw ? dw->ind : di->ind;
         if (prim == 6 || prim == 7) { RED_ONCE(35, "indirect fan / quad draw not supported yet"); return; }
         if (!pool_buf(ind, dw ? 16 : 20, &ab, &ao, NULL)) { RED_ONCE(36, "indirect arguments in no pool"); return; }
-        if (dw) vkCmdDrawIndirect(cb, ab, ao, 1, 16);
+        if (dw) OQ(vkCmdDrawIndirect(cb, ab, ao, 1, 16));
         else { VkBuffer ib; VkDeviceSize io; if (di->itype == 0) { RED_ONCE(37, "indirect draw with 8-bit indices not supported yet"); return; }
                if (!pool_buf(di->ibuf, 1, &ib, &io, NULL)) { RED_ONCE(38, "index buffer in no pool"); return; }
-               sh_index(cb, sh, cnt, ib, io, di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32); vkCmdDrawIndexedIndirect(cb, ab, ao, 1, 20); }
+               sh_index(cb, sh, cnt, ib, io, di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32); OQ(vkCmdDrawIndexedIndirect(cb, ab, ao, 1, 20)); }
         return;
     }
     if (dw && (prim == 6 || prim == 7)) {   // fans / quads: expanded into a 32-bit triangle index list in the arena
         uint32_t nt = prim == 7 ? (uint32_t)(dw->count / 4) * 2 : dw->count >= 3 ? (uint32_t)dw->count - 2 : 0; if (!nt) return;
         VkBuffer ib; VkDeviceSize io; uint32_t *d = (uint32_t *)arena_alloc(g_sub, (VkDeviceSize)nt * 12, &ib, &io);
         for (uint32_t t = 0; t < nt; t++) { if (prim == 6) { d[3 * t] = 0; d[3 * t + 1] = t + 1; d[3 * t + 2] = t + 2; } else { uint32_t q = (t >> 1) * 4, hh = t & 1; d[3 * t] = q; d[3 * t + 1] = q + 1 + hh; d[3 * t + 2] = q + 2 + hh; } }
-        sh_index(cb, sh, cnt, ib, io, VK_INDEX_TYPE_UINT32); vkCmdDrawIndexed(cb, nt * 3, inst, 0, dw->first, (uint32_t)dw->base_instance); return;
+        sh_index(cb, sh, cnt, ib, io, VK_INDEX_TYPE_UINT32); OQ(vkCmdDrawIndexed(cb, nt * 3, inst, 0, dw->first, (uint32_t)dw->base_instance)); return;
     }
-    if (dw) { if (dw->count) vkCmdDraw(cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, (uint32_t)dw->base_instance); return; }
+    if (dw) { if (dw->count) OQ(vkCmdDraw(cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, (uint32_t)dw->base_instance)); return; }
     if (!di->count) return;
     int isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;
     if (di->itype == 0 || prim == 6 || prim == 7) {   // 8-bit indices / indexed fans and quads: rewritten into 16- / 32-bit indices in the arena from guest memory
@@ -6385,12 +6453,12 @@ static void draw_(const p_draw *dw, const p_draw_idx *di, uint64_t *mark) {
             sh_index(cb, sh, cnt, ib, io, VK_INDEX_TYPE_UINT16); n = (uint32_t)di->count;
         }
         #undef IX
-        vkCmdDrawIndexed(cb, n, inst, 0, di->base_vertex, (uint32_t)di->base_instance); return;
+        OQ(vkCmdDrawIndexed(cb, n, inst, 0, di->base_vertex, (uint32_t)di->base_instance)); return;
     }
     VkBuffer ib; VkDeviceSize io;
     if (!pool_buf(di->ibuf, (uint64_t)di->count * isz, &ib, &io, NULL)) { RED_ONCE(38, "index buffer in no pool"); return; }
     sh_index(cb, sh, cnt, ib, io, di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(cb, (uint32_t)di->count, inst, 0, di->base_vertex, (uint32_t)di->base_instance);
+    OQ(vkCmdDrawIndexed(cb, (uint32_t)di->count, inst, 0, di->base_vertex, (uint32_t)di->base_instance));
 }
 static nvn_hmap g_cps = {.klen = sizeof(void *)};
 static int b10_quantize_region(VkCommandBuffer cb, vtex *x, uint32_t level, uint32_t z0, uint32_t nz, int32_t x0, int32_t y0, uint32_t w, uint32_t h);
@@ -6959,8 +7027,12 @@ void mtl_exec(const uint8_t *p) {
                     q = ++g_sub->nrq;
                     if (P.open) g_sub->rq_pend++; else vkCmdWriteTimestamp(CB(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_rtq, (uint32_t)(g_sub - g_subs) * RQ_PER + q - 1);
                 }
+                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED && g_occq && g_sub) { oq_window(OQ_REPORT, ad, q); g_oq_missed = 0; if (g_oq_resets) g_oq_cnt = 0; else g_oq_cnt = 1; break; }   // (Occlusion queries)
                 post((post_op){2, NULL, 0, 0, ad, (uint32_t)t, q}); break; }
-            case OP_RESET_COUNTER: case OP_RENDER_COND: break;
+            case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8);   // samples passed: the total zeroed where the GPU gets here, and counting from here to the next report
+                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED && g_occq && g_sub) { g_sub->oq_w0 = g_sub->noq; g_sub->oq_u = 0; oq_window(OQ_ZERO, 0, 0); g_oq_resets = 1; g_oq_cnt = 1; g_oq_missed = 0; }
+                break; }
+            case OP_RENDER_COND: break;
             case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); s->fence = g_fence + 1; s->fenced = 2; break; }   // (2: fenced inside a command list, DM_VK_PROF tells them apart)
             case OP_CLEAR_BUF: { const p_clear_buf *cb = (const p_clear_buf *)a; mtl_sub_fill(cb->addr, cb->size, cb->value); break; }
             case OP_COPY_B2B: { uint64_t s, d, n; memcpy(&s, a, 8); memcpy(&d, a + 8, 8); memcpy(&n, a + 16, 8); sub_copy(s, d, n); break; }
