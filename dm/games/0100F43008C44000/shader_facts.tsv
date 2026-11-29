@@ -1,1 +1,4 @@
 # Answer table for translation queries: the compute facts come from the player's dump at setup (shader_facts.found.tsv)
+# Hand-written: two imgui.trsha system pixel shaders (variations 0 and 3 of one BNSH) write an integer ID to output 1, an R8_UI target (seedds/nxnative Z-A notes, MIT)
+b767103838f729ca	{"fout":{"1":"uint"}}
+c509e77bef5b4249	{"fout":{"1":"uint"}}
