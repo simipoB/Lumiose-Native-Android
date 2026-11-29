@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 STAGES = {'vs': 0, 'ps': 1, 'gs': 2, 'hs': 3, 'ds': 4, 'cs': 5}   # NVN shader stage numbers
-PORTS = ('galar', 'arceus', 'paldea')   # the released Android apps (profile key port): Galar Native, Arceus Native, Paldea Native
+PORTS = ('galar', 'arceus', 'paldea', 'lumiose')   # the Android apps (profile key port): Galar Native, Arceus Native, Paldea Native, Lumiose Native (Legends: Z-A)
 # Per-game engine behaviour (profile key engine_quirks, words): each one keeps what that game's own release did where the merged engines disagree.
 #   Everything listed here is documented in docs/ENGINE_UNIFY.md; a game that leaves one out gets the shared default
 ENGINE_QUIRKS = {

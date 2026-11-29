@@ -483,7 +483,7 @@ static void mtl_init_(void) {
     g_gpuid.custom = getenv("DM_VK_DRIVER") && *getenv("DM_VK_DRIVER"); g_gpuid.api = g_props.apiVersion;
     // the game, from its profile (game_profile.h, generated from game.tsv): the app (key port → DM_PORT_*, named in the log) and the game's own per-GPU choices (key
     //   engine_quirks → DM_GAME_ENG_*, one gpu_id.eng bit each, mapped by name here so the order of game.py's list cannot move them; the table's rules read only these bits)
-    g_gpuid.port = DM_PORT_ARCEUS ? PORT_ARCEUS : DM_PORT_PALDEA ? PORT_PALDEA : PORT_GALAR;
+    g_gpuid.port = DM_PORT_ARCEUS ? PORT_ARCEUS : DM_PORT_PALDEA ? PORT_PALDEA : DM_PORT_LUMIOSE ? PORT_LUMIOSE : PORT_GALAR;
     g_gpuid.eng = (DM_GAME_ENG_QC11_NO_EDS ? ENG_QC11_NO_EDS : 0u) | (DM_GAME_ENG_ASYNC_PSO_OFF ? ENG_ASYNC_PSO_OFF : 0u) | (DM_GAME_ENG_DRIVER_SELFTESTS ? ENG_DRIVER_SELFTESTS : 0u)
                 | (DM_GAME_ENG_NVN_ASYNC_NEVER ? ENG_NVN_ASYNC_NEVER : 0u) | (DM_GAME_ENG_MALI_LIT_STANDIN ? ENG_MALI_LIT_STANDIN : 0u);
     { FILE *f = fopen("/proc/meminfo", "r"); char ln[128]; long kb = 0; while (f && fgets(ln, sizeof ln, f)) if (sscanf(ln, "MemTotal: %ld kB", &kb) == 1) break; if (f) fclose(f); g_gpuid.ram_kb = kb; }

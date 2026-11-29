@@ -53,7 +53,7 @@
 enum { VEN_QCOM = 0x5143, VEN_ARM = 0x13B5, VEN_SAMSUNG = 0x144D, VEN_IMG = 0x1010 };
 // The port: the released app this build is, from the game profile's key port (game_profile.h DM_PORT_*: Sword and Scarlet take Shield's and Violet's through
 //   tables_from). Only the log names it: no rule tests it
-enum { PORT_GALAR = 0, PORT_ARCEUS = 1, PORT_PALDEA = 2 };
+enum { PORT_GALAR = 0, PORT_ARCEUS = 1, PORT_PALDEA = 2, PORT_LUMIOSE = 3 };
 // The game's own per-GPU choices: the profile's engine_quirks that decide a GPU default (game.tsv → game_profile.h DM_GAME_ENG_*; nvn_vk.c mtl_init maps each one by
 //   name to its bit, so the order of game.py's list cannot move a bit). Today Legends: Arceus sets the first four, Sword / Shield the fifth, Scarlet / Violet none:
 //   qc11_no_eds → Q_NO_EDS, async_pso_off → Q_ASYNC_PSO, driver_selftests → Q_DRIVER_SELFTESTS, nvn_async_never → Q_NVN_ASYNC,
@@ -257,7 +257,7 @@ VKQ_UNUSED static int quirk_note(int q, int value, int from_env) {
                                        from_env == 2 ? "driver check " : from_env ? "env.txt " : prof ? "default for this GPU in this game's profile" : "default for this GPU", from_env ? Q_INFO[q].env : ""); }
     return value;
 }
-VKQ_UNUSED static const char *gpu_port_app(int port) { return port == PORT_ARCEUS ? "Arceus Native" : port == PORT_PALDEA ? "Paldea Native" : port == PORT_GALAR ? "Galar Native" : "?"; }
+VKQ_UNUSED static const char *gpu_port_app(int port) { return port == PORT_ARCEUS ? "Arceus Native" : port == PORT_PALDEA ? "Paldea Native" : port == PORT_LUMIOSE ? "Lumiose Native" : port == PORT_GALAR ? "Galar Native" : "?"; }
 VKQ_UNUSED static void gpu_id_log(const gpu_id *g) {
     fprintf(stderr, "[dm] [quirk] %s: GPU %s, Vulkan %u.%u, vendor %#x, driver id %d, driver version %#x, %s, memory %ld MB; the game's own GPU choices (engine_quirks) %#x\n",
             gpu_port_app(g->port), g->name, g->api >> 22 & 0x7f, g->api >> 12 & 0x3ff, g->vendor, g->driver_id, g->driver_version, g->custom ? "a driver package" : "the phone's own driver",

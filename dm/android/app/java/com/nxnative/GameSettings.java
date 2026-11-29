@@ -119,7 +119,9 @@ final class GameSettings {
     // Legends: Arceus "No reflections": the ground's normal maps made flat (setup_game.py flat_normals, android_main.c flat_normals): on unless DM_FLAT_NORMALS=0
     static boolean flatNormals(Context c) { return arceus(c) && !"0".equals(get(c, "DM_FLAT_NORMALS")); }
     // the shared save folder's name in Documents (android_main.c save_place: the profile key docs_dir, DM_GAME_DOCS_DIR), as each app's releases made it
-    static String docsDir(Context c) { return arceus(c) ? "NXNative" : paldea(c) ? "Paldea Native" : "Galar Native"; }
+    static String docsDir(Context c) { return arceus(c) ? "NXNative" : paldea(c) ? "Paldea Native" : lumiose(c) ? "Lumiose Native" : "Galar Native"; }
+    // Pokémon Legends: Z-A (Lumiose Native)
+    static boolean lumiose(Context c) { return "0100F43008C44000".equalsIgnoreCase(game(c)[0]); }
     static boolean paldea(Context c) { String id = game(c)[0]; return "0100A3D008C5C000".equalsIgnoreCase(id) || "01008F6008C5E000".equalsIgnoreCase(id); }
 
     // What Auto gives this phone, from what it is rather than a list of models: { chip family, a description, graphics, textures, anisotropic filtering, frame rate, upscaler }.
