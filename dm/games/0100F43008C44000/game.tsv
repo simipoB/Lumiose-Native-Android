@@ -68,5 +68,6 @@ touch_zlzr	on
 port	lumiose
 docs_dir	Lumiose Native
 load_pace	game
-# the translator with the draw-parameter base instance (nx2android #220: Z-A's indirect draws read gl_BaseInstance), as Paldea Native
-xlate_chain	pre-fmz-drawp
+# the translator with the draw-parameter base instance (nx2android #220: Z-A's indirect draws read gl_BaseInstance), as Paldea Native, and 32-lane warps emulated
+# inside the GPU's subgroup (24 compute and 33 pixel shaders vote / ballot / shuffle: the GPU culling; Adreno runs 64 or 128 lanes)
+xlate_chain	pre-fmz-drawp-sg
