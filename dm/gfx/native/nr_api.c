@@ -1,0 +1,160 @@
+// Native renderer: the rest of the backend API (see nr.h): window state set by the game's NVN device, and presenting the game's window texture on the screen
+#include "nr.h"
+#include "nvn_tex.h"
+#include <stdlib.h>
+#include <string.h>
+#ifdef __ANDROID__
+#include <android/native_window.h>
+#include <vulkan/vulkan_android.h>
+#endif
+
+void nr_set_origin_lower_left(int on) { if (N.origin_ll != on) NLOG("window origin: %s", on ? "lower left (GL)" : "upper left"); N.origin_ll = on; }
+void nr_set_depth_zero(int on) { if (N.depth_zero != on) NLOG("depth mode: %s", on ? "near = 0" : "near = -w (GL)"); N.depth_zero = on; }
+void nr_set_tex_pool_n(int n) { N.tex_pool_n = n; }
+
+// ---------- The screen: a FIFO swapchain the size of the window, each present a blit of the game's window texture scaled to fit (black bars), flipped for the
+// lower-left origin, through a swapchain format of the same sRGB-ness so its bytes reach the screen as they are ----------
+void *front_metal_layer(void) __attribute__((weak));   // the app's window (Android: its ANativeWindow), NULL while there is none
+enum { SC_MAX = 32, NSLOT = 3 };
+static struct { void *win; VkSurfaceKHR surf; VkSwapchainKHR sc; VkImage img[SC_MAX]; uint32_t n; VkFormat fmt; VkExtent2D ext; int srgb;
+                VkSemaphore acq[NSLOT], done[SC_MAX]; VkFence fence[NSLOT]; VkCommandPool pool; VkCommandBuffer cb[NSLOT]; uint32_t slot; } W;
+static pthread_mutex_t g_wmu = PTHREAD_MUTEX_INITIALIZER;
+static void swap_destroy_now(void) {
+    if (!N.dev) return;
+    pthread_mutex_lock(&g_nr_qmu); nrv.vkQueueWaitIdle(N.q); pthread_mutex_unlock(&g_nr_qmu);
+    if (W.sc) nrv.vkDestroySwapchainKHR(N.dev, W.sc, NULL); W.sc = VK_NULL_HANDLE; W.n = 0;
+    if (W.surf) nrv.vkDestroySurfaceKHR(N.inst, W.surf, NULL); W.surf = VK_NULL_HANDLE; W.win = NULL;
+}
+static int swap_make_now(void *win, int srgb) {
+#ifdef __ANDROID__
+    PFN_vkCreateAndroidSurfaceKHR cs = (PFN_vkCreateAndroidSurfaceKHR)nrv.vkGetInstanceProcAddr(N.inst, "vkCreateAndroidSurfaceKHR");
+    VkAndroidSurfaceCreateInfoKHR si = { .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = (ANativeWindow *)win };
+    if (!cs || cs(N.inst, &si, NULL, &W.surf)) { NRED_ONCE(111, "window: no surface"); return 0; }
+#else
+    (void)win; (void)srgb; return 0;
+#endif
+    VkBool32 ok = 0; nrv.vkGetPhysicalDeviceSurfaceSupportKHR(N.pd, N.qf, W.surf, &ok); if (!ok) { NRED_ONCE(112, "window: this queue cannot present"); return 0; }
+    VkSurfaceCapabilitiesKHR caps; nrv.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(N.pd, W.surf, &caps);
+    uint32_t nf = 0; nrv.vkGetPhysicalDeviceSurfaceFormatsKHR(N.pd, W.surf, &nf, NULL); VkSurfaceFormatKHR fm[64]; if (nf > 64) nf = 64; nrv.vkGetPhysicalDeviceSurfaceFormatsKHR(N.pd, W.surf, &nf, fm);
+    VkFormat want = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM; W.fmt = nf ? fm[0].format : want;
+    for (uint32_t i = 0; i < nf; i++) if (fm[i].format == want) W.fmt = want;
+    W.srgb = srgb;
+    W.ext = caps.currentExtent;
+#ifdef __ANDROID__
+    if (W.ext.width == 0xffffffffu || 1) { W.ext.width = (uint32_t)ANativeWindow_getWidth((ANativeWindow *)win); W.ext.height = (uint32_t)ANativeWindow_getHeight((ANativeWindow *)win); }
+#endif
+    uint32_t want_n = caps.minImageCount + 1; if (caps.maxImageCount && want_n > caps.maxImageCount) want_n = caps.maxImageCount;
+    VkSwapchainCreateInfoKHR ci = { .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = W.surf, .minImageCount = want_n, .imageFormat = W.fmt, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        .imageExtent = W.ext, .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform,
+        .compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE };
+    if (!(caps.supportedCompositeAlpha & ci.compositeAlpha)) for (uint32_t b = 1; b <= VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR; b <<= 1) if (caps.supportedCompositeAlpha & b) { ci.compositeAlpha = (VkCompositeAlphaFlagBitsKHR)b; break; }
+    VkResult r = nrv.vkCreateSwapchainKHR(N.dev, &ci, NULL, &W.sc);
+    if (r) { NLOG("[RED] window: swapchain %ux%u not made (%d)", W.ext.width, W.ext.height, r); return 0; }
+    W.n = SC_MAX; nrv.vkGetSwapchainImagesKHR(N.dev, W.sc, &W.n, W.img);
+    if (!W.pool) {
+        VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = N.qf };
+        nrv.vkCreateCommandPool(N.dev, &pi, NULL, &W.pool);
+        VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = W.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = NSLOT };
+        nrv.vkAllocateCommandBuffers(N.dev, &ai, W.cb);
+        VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO }; VkFenceCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT };
+        for (int i = 0; i < NSLOT; i++) { nrv.vkCreateSemaphore(N.dev, &sci, NULL, &W.acq[i]); nrv.vkCreateFence(N.dev, &fci, NULL, &W.fence[i]); }
+        for (int i = 0; i < SC_MAX; i++) nrv.vkCreateSemaphore(N.dev, &sci, NULL, &W.done[i]);
+    }
+    W.win = win;
+    NLOG("window: %ux%u, %u images, format %d", W.ext.width, W.ext.height, W.n, W.fmt);
+    return 1;
+}
+// making and dropping the surface on a thread of its own: the present runs on a game thread whose stack is the game's, and releasing an Android surface calls into
+// Java, which aborts on such a stack (the older engine found this: nvn_vk.c swap_job_run)
+struct swap_job { int make; void *win; int srgb, r; };
+static void *swap_job_main(void *p) { struct swap_job *j = p; if (j->make) j->r = swap_make_now(j->win, j->srgb); else swap_destroy_now(); return NULL; }
+static int swap_job(int make, void *win, int srgb) { struct swap_job j = { make, win, srgb, 0 }; pthread_t t; if (pthread_create(&t, NULL, swap_job_main, &j)) return 0; pthread_join(t, NULL); return j.r; }
+void nr_window_term(void) { if (!N.dev) return; pthread_mutex_lock(&g_wmu); if (W.sc || W.surf) swap_job(0, NULL, 0); pthread_mutex_unlock(&g_wmu); }
+
+static uint64_t g_presents;
+uint64_t nr_present(const tex_t *t, double period_s, const int crop[4]) {
+    (void)period_s; g_presents++;
+    if (!N.dev || !front_metal_layer) return nr_last_fence();
+    void *win = front_metal_layer(); if (!win) return nr_last_fence();
+    nr_img *x = nr_img_for(t); if (!x || !x->img || !(x->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) return nr_last_fence();
+    int srgb = x->fmt == VK_FORMAT_R8G8B8A8_SRGB || x->fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    pthread_mutex_lock(&g_wmu);
+    if (W.sc && (W.win != win || W.srgb != srgb)) swap_job(0, NULL, 0);
+    if (!W.sc && !swap_job(1, win, srgb)) { pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
+    uint32_t s = W.slot; W.slot = (W.slot + 1) % NSLOT;
+    nrv.vkWaitForFences(N.dev, 1, &W.fence[s], VK_TRUE, UINT64_MAX);
+    uint32_t idx; VkResult r = nrv.vkAcquireNextImageKHR(N.dev, W.sc, 1000000000ull, W.acq[s], VK_NULL_HANDLE, &idx);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) { swap_job(0, NULL, 0); pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
+    nrv.vkResetFences(N.dev, 1, &W.fence[s]);
+    VkCommandBuffer cb = W.cb[s];
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; nrv.vkBeginCommandBuffer(cb, &bi);
+    VkImageMemoryBarrier ib = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = W.img[idx], .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+    nr_barrier_all(cb);
+    nrv.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
+    VkClearColorValue black = {{ 0, 0, 0, 1 }}; VkImageSubresourceRange rr = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    nrv.vkCmdClearColorImage(cb, W.img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &rr);
+    int32_t cx = 0, cy = 0, cw = (int32_t)x->w, ch = (int32_t)x->h; if (crop && crop[2] > 0 && crop[3] > 0) { cx = crop[0]; cy = crop[1]; cw = crop[2]; ch = crop[3]; }
+    // scaled to fit, centred
+    double sx = (double)W.ext.width / cw, sy = (double)W.ext.height / ch, sc = sx < sy ? sx : sy; int32_t dw = (int32_t)(cw * sc), dh = (int32_t)(ch * sc);
+    int32_t ox = ((int32_t)W.ext.width - dw) / 2, oy = ((int32_t)W.ext.height - dh) / 2;
+    VkImageBlit bl = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { cx, cy, 0 }, { cx + cw, cy + ch, 1 } }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { ox, oy, 0 }, { ox + dw, oy + dh, 1 } } };
+    if (N.origin_ll) { bl.dstOffsets[0].y = oy + dh; bl.dstOffsets[1].y = oy; }   // (row 0 of a lower-left texture is the bottom of the picture)
+    nrv.vkCmdBlitImage(cb, x->img, VK_IMAGE_LAYOUT_GENERAL, W.img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+    ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; ib.dstAccessMask = 0; ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; ib.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    nrv.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
+    nrv.vkEndCommandBuffer(cb);
+    VkPipelineStageFlags ws = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1, .pWaitSemaphores = &W.acq[s], .pWaitDstStageMask = &ws, .commandBufferCount = 1, .pCommandBuffers = &cb,
+                        .signalSemaphoreCount = 1, .pSignalSemaphores = &W.done[idx] };
+    VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &W.done[idx], .swapchainCount = 1, .pSwapchains = &W.sc, .pImageIndices = &idx };
+    pthread_mutex_lock(&g_nr_qmu);
+    nrv.vkQueueSubmit(N.q, 1, &si, W.fence[s]);
+    r = nrv.vkQueuePresentKHR(N.q, &pi);
+    pthread_mutex_unlock(&g_nr_qmu);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) swap_job(0, NULL, 0);
+    pthread_mutex_unlock(&g_wmu);
+    if (g_presents == 1 || g_presents % 1800 == 0) NLOG("present %llu (%ux%u texture on a %ux%u window)", (unsigned long long)g_presents, x->w, x->h, W.ext.width, W.ext.height);
+    return nr_last_fence();
+}
+
+// ---------- The rest of the backend API the game layer (hle_nvn.c) calls ----------
+void nr_pool_add_ex(const void *mem, uint64_t size, int flags) { (void)flags; nr_pool_add(mem, size); }   // (every pool is GPU-visible here)
+void nr_pool_flags(const void *mem, int flags) { (void)mem; (void)flags; }
+void nr_alias_drop_pool(const void *pool) { (void)pool; }
+int nr_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) { (void)len; VkBuffer b; VkDeviceSize o; if (!nr_pool_buf(addr, &b, &o, NULL)) return 0; if (buf) *buf = NULL; if (off) *off = o; return 1; }
+int nr_fps_target(void) { const char *e = getenv("DM_FPS_TARGET"); return e && atoi(e) == 60 ? 60 : 30; }   // (Sword / Shield and the other games run at 30; DM_FPS_TARGET=60 asks for 60)
+int nr_display_hz(void) { return 60; }
+int nr_has_window(void) { return front_metal_layer && front_metal_layer() != NULL; }
+int nr_link_active(void) { return 0; }   // (no display link: the game layer paces by its own clock)
+int nr_link_wait_tick(int vsyncs, uint64_t timeout_ns) { (void)vsyncs; (void)timeout_ns; return 0; }
+uint32_t nr_present_qos(void) { return 0; }
+void nr_present_wait(uint64_t ticket) { (void)ticket; }   // (nr_present hands each frame to the queue before it returns)
+double nr_presented_time(uint64_t n) { (void)n; return 0; }
+void nr_drain(void) { nr_finish(); }
+void nr_prog_release(prog_t *p) { (void)p; }
+void nr_set_frame(uint64_t f) { (void)f; }
+void nr_ub_present(double iv_ms) { (void)iv_ms; }
+void nr_xv_window_tex(uint64_t serial) { (void)serial; }
+void nr_tex_preupload(const tex_t *t) { (void)t; }
+double nr_gpu_ms(uint64_t f) { (void)f; return -1; }
+void nr_early_init(void) { nr_init(); }
+const char *nr_gpu_name(void) { return N.dev ? N.props.deviceName : "?"; }
+// a texture's texels read by the CPU (nvnTextureReadTexels): copied out once the GPU has finished what it was doing
+void nr_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
+    int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh); if (!bpb || !N.dev) return;
+    nr_img *x = nr_img_for(t); if (!x || !x->img) return;
+    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (size_t)(r->height + bh - 1) / bh; int nz = r->depth ? r->depth : 1;
+    VkDeviceSize n = wb * hb * nz; void *m; VkDeviceMemory mem;
+    VkBuffer b = nr_buf_make(n ? n : 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &m, &mem);
+    nr_finish();
+    VkCommandBuffer cb = nr_once_begin();
+    VkBufferImageCopy rg = { .imageSubresource = { x->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : x->aspect, level, x->is3d ? 0 : layer0 + (uint32_t)r->zoffset, x->is3d ? 1 : (uint32_t)nz },
+        .imageOffset = { r->xoffset, r->yoffset, x->is3d ? r->zoffset : 0 }, .imageExtent = { (uint32_t)r->width, (uint32_t)r->height, x->is3d ? (uint32_t)nz : 1 } };
+    nr_barrier_all(cb); nrv.vkCmdCopyImageToBuffer(cb, x->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &rg); nr_once_end(cb);
+    for (int z = 0; z < nz; z++) for (size_t y = 0; y < hb; y++) memcpy(dst + z * img + y * row, (const uint8_t *)m + ((size_t)z * hb + y) * wb, wb);
+    nrv.vkDestroyBuffer(N.dev, b, NULL); nrv.vkFreeMemory(N.dev, mem, NULL);
+}
