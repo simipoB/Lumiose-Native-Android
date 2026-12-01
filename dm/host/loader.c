@@ -1086,7 +1086,7 @@ static int gr_hooks(module_t *m, int64_t p0, int64_t p1) {
     const char *e = getenv("DM_GR"); if (!e || atoi(e) <= 0 || !gr_hook_table) return 0;
     int64_t d0; int gi = galar_shift(m, &d0);
     if (!gi && !strncasecmp(m->build_id, "aee8f150dda1b5a838806e1a5ea6827a", 32)) gi = 3;   // (Legends: Arceus 1.1.1: its own table entries, no shift)
-    if (!gi && pfps_build(m->build_id)) gi = 4;   // (Scarlet / Violet 4.0.0: its command buffers record into gr lists, DM_GR=2; no table entries yet)
+    if (!gi && pfps_build(m->build_id)) gi = 4;   // (Scarlet / Violet 4.0.0: nn::gfx 13.3.13's command buffer methods (gr_api_pal.c); with DM_GR=2 every command buffer records into a gr list)
     if (!gi) { LOG("[RED] %s: DM_GR: the game renderer is for Sword and Shield 1.3.2, Legends: Arceus 1.1.1 and Scarlet / Violet 4.0.0 only", m->name); return 0; }
     int n = 0; const gr_hook_t *t = gr_hook_table(&n, gi);
     if (!n) {
