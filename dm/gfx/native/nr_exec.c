@@ -31,7 +31,7 @@ static uint64_t g_draws, g_skips, g_nsnap, g_nmdi;
 // ---------- Render pass: the render targets the game set, begun at the first draw or clear ----------
 static struct {
     const p_set_rt *rt; p_set_rt rtc; tex_t ct[8], dt; int open;   // rtc / ct / dt: copies (the record's memory may be reused once its submission is in)
-    uint32_t cfmt[8], dfmt; int ncolor, hd, hs; uint32_t w, h, layers, samples;
+    uint32_t cfmt[8], dfmt; int ncolor, hd, hs, dsq; uint32_t w, h, layers, samples;   // (dsq: the depth target is square, depth_clamp_here)
     VkImageView cv[8], dv;
     // clears of whole targets before the pass begins: done by the pass's load (LOAD_OP_CLEAR), so a tiler neither reads the old content nor clears over it
     int pidx; nr_img *sx[9], *dx; uint8_t skip[9];   // the pass's place in the frame, the image in each slot, whose stores are left out
@@ -127,7 +127,7 @@ static int pass_begin(void) {
     if (P.open) return 1;
     const p_set_rt *rt = P.rt;
     memset(P.sx, 0, sizeof P.sx); memset(P.skip, 0, sizeof P.skip); P.dx = NULL; P.pidx = g_pidx++;
-    memset(P.cfmt, 0, sizeof P.cfmt); P.dfmt = 0; P.ncolor = 0; P.hd = P.hs = 0; P.w = P.h = 0xffffffffu; P.layers = 0xffffffffu; P.samples = 1;
+    memset(P.cfmt, 0, sizeof P.cfmt); P.dfmt = 0; P.ncolor = 0; P.hd = P.hs = P.dsq = 0; P.w = P.h = 0xffffffffu; P.layers = 0xffffffffu; P.samples = 1;
     VkRenderingAttachmentInfo ca[8], da, sa; memset(ca, 0, sizeof ca);
     for (int i = 0; rt && i < rt->n && i < 8; i++) {
         ca[i] = (VkRenderingAttachmentInfo){ .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE };
@@ -148,6 +148,7 @@ static int pass_begin(void) {
     VkImageView dv = VK_NULL_HANDLE;
     if (rt && rt->depth) { nr_img *x; uint32_t w, h, l, f; dv = att_view(rt->depth, &rt->dview, rt->has_dview, &x, &w, &h, &l, &f);
         if (dv && !(x->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) { P.aw[8] = w; P.ah[8] = h; P.al[8] = l; P.dx = x; P.dfmt = (uint32_t)x->fmt; P.hd = (x->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0; P.hs = (x->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0; P.samples = x->samples;
+            P.dsq = x->w == x->h;   // (a square depth target: depth_clamp_here)
             if (w < P.w) P.w = w; if (h < P.h) P.h = h; if (l < P.layers) P.layers = l; } else dv = VK_NULL_HANDLE; }
     P.dv = dv;
     if (P.w == 0xffffffffu) {   // nothing attached: the viewport's size (draws still write buffers and images)
@@ -373,7 +374,22 @@ static void tf_draw(const p_draw *dw, const p_draw_idx *di) {
     nr_barrier_all(cb);
     for (int b = 0; b < 4; b++) if (tb[b]) S.tf_off[b] += (uint64_t)dw->count * vs->tf_stride[b];
 }
-static void draw(const p_draw *dw, const p_draw_idx *di) {
+// The game's depth clamp, in the passes where Vulkan's means the same (as the older engine, nvn_vk.c depth_clamp_here). Vulkan's clamp also turns off near clipping,
+// and Pokémon Legends: Z-A asks for it in its scene colour passes too: a big mesh with triangles behind the camera spread across the screen as huge dark sheets. So
+// clamped in depth-only passes (shadow maps: casters past the light's planes), in passes without depth (UI quads outside the depth range) and in colour passes onto
+// a square depth target (Z-A's sun shadow cascades, 1024x1024 x 3 with an 8-bit colour target beside), not in other colour passes with depth.
+// DM_VK_CLAMP_COLOR=1: in every pass, as before; default: the rule for Lumiose Native, every pass for the others
+static int depth_clamp_here(void) {
+    static int all = -1; if (all < 0) { const char *e = getenv("DM_VK_CLAMP_COLOR"); all = e ? atoi(e) != 0 : !DM_PORT_LUMIOSE; }
+    return all || !P.ncolor || !P.hd || P.dsq;
+}
+static void draw_body(const p_draw *dw, const p_draw_idx *di);
+static void draw(const p_draw *dw, const p_draw_idx *di) {   // (occlusion queries: a counted draw that never reached its draw call leaves its window unsure, nr_core.c)
+    nr_occ_draw_pre(); draw_body(dw, di); nr_occ_draw_post();
+}
+// a draw call inside a query of its own (nr_occ_begin: only while the game counts samples passed)
+#define OQ(call) do { nr_occ_begin(cb, P.open); call; nr_occ_end(cb); } while (0)
+static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     { static long mx = -2; static long n; if (mx == -2) { const char *e = getenv("DM_NR_DRAWMAX"); mx = e ? atol(e) : -1; } if (mx >= 0 && n++ >= mx) return; }   // (diagnosis: draws after the first N left out)
     g_draw_binst = (uint32_t)(dw ? dw->base_instance : di->base_instance);
     uint64_t mdi = dw ? dw->mdi_cnt : di->mdi_cnt; int mdi_i = dw ? dw->mdi_i : di->mdi_i;
@@ -382,7 +398,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     int mgroup = 0; uint32_t mmax = 0, mstride = 0;
     if (mdi) { g_nmdi++; uint32_t pd = dw ? (uint32_t)dw->pad : (uint32_t)di->pad; mmax = pd & 0xffffu; mstride = pd >> 16;
         static int cpu = -1; if (cpu < 0) cpu = getenv("DM_NR_MDI_CPU") != NULL;
-        if (!cpu && N.mdic && nrv.vkCmdDrawIndirectCount && nrv.vkCmdDrawIndexedIndirectCount && mmax && mstride >= (dw ? 16u : 20u) && !(mstride & 3) && !(mdi & 3)) { if (mdi_i) return; mgroup = 1; }
+        if (!cpu && N.mdic && nrv.vkCmdDrawIndirectCount && nrv.vkCmdDrawIndexedIndirectCount && mmax && mstride >= (dw ? 16u : 20u) && !(mstride & 3) && !(mdi & 3)) { if (mdi_i) { nr_occ_issued(); return; } mgroup = 1; }   // (drawn and counted with the group's first record)
         else { uint32_t n = 0; memcpy(&n, (const void *)(uintptr_t)mdi, 4); if ((uint32_t)mdi_i >= n) return; } }
     if (S.rast_discard) { if (S.tf_on) tf_draw(dw, di); return; }   // (rasterizer discard without capturing changes nothing)
     if (S.poly.cull == NVN_FACE_FRONT_AND_BACK) return;
@@ -398,7 +414,7 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     k.cull = (uint8_t)(S.poly.cull == NVN_FACE_FRONT ? VK_CULL_MODE_FRONT_BIT : S.poly.cull == NVN_FACE_BACK ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
     int ccw = S.poly.front == NVN_FRONT_FACE_CCW; if (N.origin_ll) ccw = !ccw;
     k.front = (uint8_t)(ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
-    k.clamp = (uint8_t)!!S.depth_clamp; k.depth_zero = (uint8_t)N.depth_zero; k.a2c = S.ms.a2c;
+    k.clamp = (uint8_t)(S.depth_clamp && depth_clamp_here()); k.depth_zero = (uint8_t)N.depth_zero; k.a2c = S.ms.a2c;
     k.logic_en = S.color.logic_op != NVN_LOGIC_OP_COPY; k.logic_op = (uint8_t)S.color.logic_op; k.blend_en = (uint8_t)S.color.blend_en; k.chmask = S.chmask.mask;
     for (int i = 0; i < 8; i++) if (k.cfmt[i]) memcpy(&k.blend[i], &S.blend[i], sizeof S.blend[i]);
     k.dt = (uint8_t)(P.hd && S.ds.dt); k.dw = (uint8_t)(k.dt && S.ds.dw); k.dcmp = (uint8_t)(k.dt ? cmp_of(S.ds.df) : VK_COMPARE_OP_ALWAYS);
@@ -445,18 +461,24 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
     // vertex buffers
     for (uint32_t b = 0; b <= 16; b++) { if (!(vbm >> b & 1)) continue;
         VkBuffer vb = N.zero_buf; VkDeviceSize vo = 0, left;
-        if (b < 16 && S.vbuf[b].address && !nr_pool_buf(S.vbuf[b].address, &vb, &vo, &left)) { vb = N.zero_buf; vo = 0; NRED_ONCE(74, "a vertex buffer in no memory pool"); }
-        nrv.vkCmdBindVertexBuffers(cb, b, 1, &vb, &vo); }
+        int in_pool = 0;
+        if (b < 16 && S.vbuf[b].address) { if (nr_pool_buf(S.vbuf[b].address, &vb, &vo, &left)) in_pool = 1; else { vb = N.zero_buf; vo = 0; NRED_ONCE(74, "a vertex buffer in no memory pool"); } }
+        // Vertex bindings end where the game's vertex buffer range ends (its BindVertexBuffers size), as the Switch's vertex fetch stops at the stream's limit (the older
+        // engine's vb_size). Pokémon Legends: Z-A has indexed indirect draws whose index count is another mesh's: the indices run past their vertex buffer into what
+        // follows it, and those vertices drew sheets across the screen; with the range's size, robustBufferAccess keeps them inside it. Only with
+        // vkCmdBindVertexBuffers2 (N.vb_sizes); DM_VK_VB_SIZE=1 / 0, default: on for Lumiose Native, the pool's end for the others (as before)
+        if (N.vb_sizes) { VkDeviceSize sz = in_pool && S.vbuf[b].size ? (S.vbuf[b].size < left ? S.vbuf[b].size : left) : VK_WHOLE_SIZE; nrv.vkCmdBindVertexBuffers2(cb, b, 1, &vb, &vo, &sz, NULL); }
+        else nrv.vkCmdBindVertexBuffers(cb, b, 1, &vb, &vo); }
     uint32_t inst = (uint32_t)(dw ? dw->instances : di->instances); if (!inst) inst = 1;
     if (dw) {
-        if (dw->ind) { VkBuffer ib; VkDeviceSize io; if (!nr_pool_buf(dw->ind, &ib, &io, NULL)) return; if (quads) { NRED_ONCE(75, "an indirect quad draw: not drawn"); return; } if (mgroup) { VkBuffer cbf; VkDeviceSize co; if (!nr_pool_buf(mdi, &cbf, &co, NULL)) return; nrv.vkCmdDrawIndirectCount(cb, ib, io, cbf, co, mmax, mstride); } else nrv.vkCmdDrawIndirect(cb, ib, io, 1, 16); }
+        if (dw->ind) { VkBuffer ib; VkDeviceSize io; if (!nr_pool_buf(dw->ind, &ib, &io, NULL)) return; if (quads) { NRED_ONCE(75, "an indirect quad draw: not drawn"); return; } if (mgroup) { VkBuffer cbf; VkDeviceSize co; if (!nr_pool_buf(mdi, &cbf, &co, NULL)) return; OQ(nrv.vkCmdDrawIndirectCount(cb, ib, io, cbf, co, mmax, mstride)); } else OQ(nrv.vkCmdDrawIndirect(cb, ib, io, 1, 16)); }
         else if (quads) {   // quads as triangles: an index list made here
             uint32_t nq = (uint32_t)dw->count / 4; if (!nq) return;
             VkBuffer ib; VkDeviceSize io; uint32_t *ix = nr_arena((VkDeviceSize)nq * 24, 4, &ib, &io); if (!ix) return;
             for (uint32_t q = 0; q < nq; q++) { uint32_t b0 = q * 4; ix[q * 6] = b0; ix[q * 6 + 1] = b0 + 1; ix[q * 6 + 2] = b0 + 2; ix[q * 6 + 3] = b0; ix[q * 6 + 4] = b0 + 2; ix[q * 6 + 5] = b0 + 3; }
             nrv.vkCmdBindIndexBuffer(cb, ib, io, VK_INDEX_TYPE_UINT32);
-            nrv.vkCmdDrawIndexed(cb, nq * 6, inst, 0, dw->first, (uint32_t)dw->base_instance);
-        } else nrv.vkCmdDraw(cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, (uint32_t)dw->base_instance);
+            OQ(nrv.vkCmdDrawIndexed(cb, nq * 6, inst, 0, dw->first, (uint32_t)dw->base_instance));
+        } else OQ(nrv.vkCmdDraw(cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, (uint32_t)dw->base_instance));
     } else {
         VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == NVN_INDEX_TYPE_UNSIGNED_INT ? VK_INDEX_TYPE_UINT32 : di->itype == NVN_INDEX_TYPE_UNSIGNED_SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT8_EXT;
         if (!nr_pool_buf(di->ibuf, &ib, &io, NULL)) { NRED_ONCE(76, "an index buffer in no memory pool"); return; }
@@ -472,8 +494,8 @@ static void draw(const p_draw *dw, const p_draw_idx *di) {
             it = VK_INDEX_TYPE_UINT32; count = n;
         }
         nrv.vkCmdBindIndexBuffer(cb, ib, io, it);
-        if (di->ind) { VkBuffer ab; VkDeviceSize ao; if (!nr_pool_buf(di->ind, &ab, &ao, NULL)) return; if (mgroup) { VkBuffer cbf; VkDeviceSize co; if (!nr_pool_buf(mdi, &cbf, &co, NULL)) return; nrv.vkCmdDrawIndexedIndirectCount(cb, ab, ao, cbf, co, mmax, mstride); } else nrv.vkCmdDrawIndexedIndirect(cb, ab, ao, 1, 20); }
-        else nrv.vkCmdDrawIndexed(cb, count, inst, 0, di->base_vertex, (uint32_t)di->base_instance);
+        if (di->ind) { VkBuffer ab; VkDeviceSize ao; if (!nr_pool_buf(di->ind, &ab, &ao, NULL)) return; if (mgroup) { VkBuffer cbf; VkDeviceSize co; if (!nr_pool_buf(mdi, &cbf, &co, NULL)) return; OQ(nrv.vkCmdDrawIndexedIndirectCount(cb, ab, ao, cbf, co, mmax, mstride)); } else OQ(nrv.vkCmdDrawIndexedIndirect(cb, ab, ao, 1, 20)); }
+        else OQ(nrv.vkCmdDrawIndexed(cb, count, inst, 0, di->base_vertex, (uint32_t)di->base_instance));
     }
     g_draws++; g_nr_draws_total++;
 }
@@ -603,8 +625,10 @@ static void op(uint32_t o, const void *a) {
     switch (o) {
     case OP_SIGNAL_EVENT: { uint64_t pv; uint32_t mode, v; memcpy(&pv, a, 8); memcpy(&mode, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4);
         nr_cpu_write_at_end((void *)(uintptr_t)pv, mode == NVN_EVENT_SIGNAL_MODE_ADD ? 1 : 0, v); break; }
-    case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8); nr_report_counter((void *)(uintptr_t)ad, (uint32_t)t, P.open); break; }
-    case OP_RESET_COUNTER: break;
+    case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8);
+        if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED && nr_occ_on()) { nr_occ_report((void *)(uintptr_t)ad, P.open); break; }   // (occlusion queries: nr_core.c)
+        nr_report_counter((void *)(uintptr_t)ad, (uint32_t)t, P.open); break; }
+    case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED && nr_occ_on()) nr_occ_reset(); break; }
     case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); if (s) { s->fence = nr_next_fence(); s->fenced = 1; } break; }
     case OP_COPY_B2B: { uint64_t s, d, n; memcpy(&s, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); copy_b2b(s, d, n); break; }
     case OP_UPDATE_UB: { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); update_ub(d, n, (const uint8_t *)a + 16); break; }

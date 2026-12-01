@@ -43,7 +43,7 @@
     X(vkCreateCommandPool) X(vkResetCommandPool) X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) X(vkEndCommandBuffer) \
     X(vkCreateFence) X(vkResetFences) X(vkWaitForFences) X(vkGetFenceStatus) \
-    X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) \
+    X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdBindVertexBuffers2) \
     X(vkCmdBeginRendering) X(vkCmdEndRendering) X(vkCmdPushConstants) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindIndexBuffer) X(vkCmdBindVertexBuffers) \
     X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect) X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirectCount) X(vkCmdDispatch) X(vkCmdDispatchIndirect) \
     X(vkCmdPipelineBarrier) X(vkCmdCopyBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage) \
@@ -76,6 +76,8 @@ typedef struct {
     int imageless;            // Vulkan 1.2 imagelessFramebuffer: render passes in place of dynamic rendering can be used (nr_rp.c)
     int has_bc, aniso, dual_src, logic_op, depth_clamp, nonsolid, ind_blend, geom, tess;
     int origin_ll, depth_zero, tex_pool_n;   // NVN window origin (1 lower left), depth mode (1 near = 0), texture pool size
+    int oq_precise;           // occlusionQueryPrecise: occlusion queries count samples exactly (nr_core.c, Occlusion queries)
+    int vb_sizes;             // vertex bindings end at the game's range: vkCmdBindVertexBuffers2 with sizes (Vulkan 1.3 or VK_EXT_extended_dynamic_state) and nr_vb_sizes_on
     VkBuffer zero_buf;        // 64 KB of zeros: unbound buffers and vertex attributes read 0, as on the Switch
     VkBuffer support_buf;     // the translator's support buffer (Ryujinx SupportBuffer.cs): render scale 1.0, no alpha test, no BGRA swaps
 } nr_dev;
@@ -99,7 +101,8 @@ void nr_pool_fd_del(const void *mem, uint64_t size, VkBuffer buf, VkDeviceMemory
 // Submissions: a command buffer for the work in order (cb) and one run before it for uploads and image set-up (pre); per-submission scratch memory (arena) and
 // descriptor sets, reused once the submission's fence has passed
 typedef struct nr_chunk { VkBuffer buf; VkDeviceMemory mem; uint8_t *map; VkDeviceSize size, used; struct nr_chunk *next; } nr_chunk;
-typedef struct { void *ptr; uint32_t mode, value; } nr_cpu_write;   // mode 0: write value (32-bit), 1: add value, 2: a counter report (16 bytes: value 0, timestamp in ns)
+typedef struct { void *ptr; uint32_t mode, value; uint16_t oq0, oqn; uint8_t oqu, oqm; } nr_cpu_write;   // mode 0: write value (32-bit), 1: add value, 2: a counter report (16 bytes: value 0, timestamp in ns),
+//   3: occlusion queries oq0 .. oq0 + oqn - 1 added to the samples-passed total (oqu: some draws in their window went uncounted; oqm: report / fold / zero; value: the report's timestamp query + 1)
 typedef struct {
     VkCommandPool pool; VkCommandBuffer cb, pre; VkFence fence; uint64_t value; int busy, pre_used;
     nr_chunk *arena;
@@ -107,6 +110,7 @@ typedef struct {
     VkCommandBuffer cb0, pre0, spare[64]; int nspare, spi;   // split submissions (nr_sub_split): the first pair, and further command buffers from the same pool
     VkQueryPool pq; int npq, pq_open; struct { uint32_t w, h, cf, df, draws; } pl[256];   // DM_NR_PASSGPU: a timestamp pair around each pass, and what the pass was
     VkQueryPool rq; int nrq, rq_pend;   // counter reports' GPU timestamps (nr_report_counter): one per report, the last query ends the submission
+    VkQueryPool oq; int noq, oq_w0; uint8_t oq_u;   // occlusion queries (nr_occ_*): used, the first since the last report or reset, some draws since then not counted
     VkQueryPool qp; int qon, nq; uint64_t frame;   // GPU time: a timestamp pair around each part of the submission (nr_sub_split), summed; the game's frame it belongs to   // GPU time: a timestamp at the start and the end of the submission (DM_NR_GPUTIME, on by default)
     nr_cpu_write *cw; int ncw, capcw;   // event writes done by the CPU once the GPU has passed this submission (add mode, memory outside pools)
 } nr_sub;
@@ -131,6 +135,14 @@ uint64_t nr_next_fence(void);   // the fence value the submission being recorded
 void nr_cpu_write_at_end(void *ptr, uint32_t mode, uint32_t value);
 void nr_report_counter(void *addr, uint32_t type, int in_pass);   // a counter report {value, timestamp}: the GPU's time where it was recorded (inside a pass: when it ends)
 void nr_report_flush(VkCommandBuffer cb);                         // a pass ended: the timestamps of the reports recorded in it
+// Occlusion queries (nr_core.c; DM_VK_OCCLUSION, on for Legends: Z-A only): samples-passed counts from a query around each counted draw
+int nr_occ_on(void);
+void nr_occ_reset(void);                                          // ResetCounter(SAMPLES_PASSED)
+void nr_occ_report(void *addr, int in_pass);                      // ReportCounter(SAMPLES_PASSED): the total, written at completion
+void nr_occ_draw_pre(void); void nr_occ_draw_post(void);          // around each draw record: one that never reached a draw call leaves its window unsure
+void nr_occ_begin(VkCommandBuffer cb, int in_pass); void nr_occ_end(VkCommandBuffer cb);   // around each vkCmdDraw* (inside the pass it draws in)
+void nr_occ_issued(void);                                         // the draw is counted by another record's query (an indirect-count group's first)
+int nr_vb_sizes_on(void);                                         // DM_VK_VB_SIZE: vertex bindings end at the game's range (on for Legends: Z-A only)
 void nr_init(void);
 
 // ---------- Images (nr_tex.c) ----------

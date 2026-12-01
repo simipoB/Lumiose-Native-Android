@@ -9,6 +9,7 @@
 #define NR_RENDER_COND 0
 #endif
 enum { RQ_PER = 64, RQ_END = RQ_PER - 1 };   // (counter report queries per submission: nr_report_counter)
+enum { OQ_PER = 256, OQ_UNSURE = 0x10000 };   // (occlusion queries a submission, and what an uncounted window adds: Occlusion queries)
 static int rts_on(void);
 #include "../tex/nvn_fmt_vk.h"
 #include <dlfcn.h>
@@ -127,6 +128,8 @@ static void init_once(void) {
     if ((N.u8_index = has_ext(ep, ne, "VK_EXT_index_type_uint8"))) dext[nde++] = "VK_EXT_index_type_uint8";
     if ((N.custom_border = has_ext(ep, ne, "VK_EXT_custom_border_color"))) dext[nde++] = "VK_EXT_custom_border_color";
     if ((N.divisor = has_ext(ep, ne, "VK_EXT_vertex_attribute_divisor"))) dext[nde++] = "VK_EXT_vertex_attribute_divisor";
+    // vertex binding sizes (nr_vb_sizes_on): vkCmdBindVertexBuffers2 is core in 1.3; below it only from VK_EXT_extended_dynamic_state, asked for only when the sizes are on
+    int eds_ext = !dynr13 && nr_vb_sizes_on() && has_ext(ep, ne, "VK_EXT_extended_dynamic_state"); if (eds_ext) dext[nde++] = "VK_EXT_extended_dynamic_state";
     free(ep);
     if (!N.host_import) nr_pool_fd_dev_exts(dext, &nde);   // (phones: GPU memory mapped over the pools, nr_pool_fd.c)
     // features: everything the device has, as queried (the game was made for a GPU that has it all)
@@ -147,6 +150,8 @@ static void init_once(void) {
     if (N.clip_control) CHAIN(fdc);
     if (N.custom_border) CHAIN(fcb);
     if (N.divisor) CHAIN(fvd);
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT feds = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
+    if (eds_ext) CHAIN(feds);
     nrv.vkGetPhysicalDeviceFeatures2(N.pd, &f2);
     N.mdic = N.props.apiVersion >= VK_API_VERSION_1_2 && f12.drawIndirectCount;
     N.imageless = N.props.apiVersion >= VK_API_VERSION_1_2 && f12.imagelessFramebuffer;   // (nr_rp.c: render passes only with it)
@@ -155,6 +160,7 @@ static void init_once(void) {
     N.has_bc = f2.features.textureCompressionBC; N.aniso = f2.features.samplerAnisotropy; N.dual_src = f2.features.dualSrcBlend; N.logic_op = f2.features.logicOp;
     N.depth_clamp = f2.features.depthClamp; N.nonsolid = f2.features.fillModeNonSolid; N.ind_blend = f2.features.independentBlend;
     N.geom = f2.features.geometryShader; N.tess = f2.features.tessellationShader; N.vstores = f2.features.vertexPipelineStoresAndAtomics;
+    N.oq_precise = f2.features.occlusionQueryPrecise != 0;   // (enabled with the rest: f2 passes every feature as queried)
     N.u8_index = N.u8_index && f8.indexTypeUint8; N.clip_control = N.clip_control && fdc.depthClipControl; N.custom_border = N.custom_border && fcb.customBorderColorWithoutFormat;
     float prio = 1;
     VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = N.qf, .queueCount = 1, .pQueuePriorities = &prio };
@@ -165,6 +171,9 @@ static void init_once(void) {
     NR_VK_DEVICE(D)
 #undef D
     if (!nrv.vkCmdBeginRendering) { nrv.vkCmdBeginRendering = (PFN_vkCmdBeginRendering)nrv.vkGetDeviceProcAddr(N.dev, "vkCmdBeginRenderingKHR"); nrv.vkCmdEndRendering = (PFN_vkCmdEndRendering)nrv.vkGetDeviceProcAddr(N.dev, "vkCmdEndRenderingKHR"); }
+    if (!dynr13) nrv.vkCmdBindVertexBuffers2 = eds_ext && feds.extendedDynamicState ? (PFN_vkCmdBindVertexBuffers2)nrv.vkGetDeviceProcAddr(N.dev, "vkCmdBindVertexBuffers2EXT") : NULL;
+    N.vb_sizes = nr_vb_sizes_on() && nrv.vkCmdBindVertexBuffers2 != NULL;
+    if (nr_vb_sizes_on()) NLOG("vertex bindings: %s (DM_VK_VB_SIZE)", N.vb_sizes ? "end at the game's vertex buffer ranges" : "[RED] to the pool's end: no vkCmdBindVertexBuffers2 on this device");
     nrv.vkGetDeviceQueue(N.dev, N.qf, 0, &N.q);
     if (N.host_import) { VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
         VkPhysicalDeviceProperties2 p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &hp }; nrv.vkGetPhysicalDeviceProperties2(N.pd, &p2); N.import_align = hp.minImportedHostPointerAlignment; }
@@ -253,6 +262,8 @@ static void sub_make(nr_sub *s) {
     nrv.vkAllocateCommandBuffers(N.dev, &ai, cbs); s->cb = s->cb0 = cbs[0]; s->pre = s->pre0 = cbs[1];
     VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; nrv.vkCreateFence(N.dev, &fi, NULL, &s->fence);
     if (rts_on()) { VkQueryPoolCreateInfo ri = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = RQ_PER }; if (nrv.vkCreateQueryPool(N.dev, &ri, NULL, &s->rq)) s->rq = VK_NULL_HANDLE; }
+    if (nr_occ_on()) { VkQueryPoolCreateInfo oi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = OQ_PER };   // (Occlusion queries)
+        if (nrv.vkCreateQueryPool(N.dev, &oi, NULL, &s->oq)) { s->oq = VK_NULL_HANDLE; NRED_ONCE(167, "occlusion queries: no query pool, every report reads visible"); } }
     { const char *e = getenv("DM_NR_GPUTIME"); if (!(e && !strcmp(e, "0")) && N.props.limits.timestampPeriod > 0) {
         VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 128 }; nrv.vkCreateQueryPool(N.dev, &qi, NULL, &s->qp); } }
 }
@@ -343,10 +354,81 @@ static uint64_t report_time(nr_sub *s, uint32_t q, uint64_t now) {
     uint64_t back = (uint64_t)((double)(t[1] - t[0]) * N.props.limits.timestampPeriod * (dm_gpu_ts614 && dm_gpu_ts614() ? 384.0 : 12.0) / 625.0);
     return back < now ? now - back : now;
 }
+// ---------- Occlusion queries (NVN_COUNTER_TYPE_SAMPLES_PASSED), as the older engine counts them (nvn_vk.c, Occlusion queries) ----------
+// NVN: samples passed is one running counter on the queue. ResetCounter zeroes it, every draw after adds the samples that passed its depth / stencil tests, and
+//   ReportCounter writes the total at that point (+ a timestamp) once the GPU gets there. Pokémon Legends: Z-A draws six 36-vertex boxes a frame against its depth
+//   pyramid and poses characters it takes for hidden differently (with every result 0 their legs folded back), and culls what reads 0. Written as 0xffff (visible)
+//   before: correct-looking, nothing culled.
+// Vulkan: a query cannot span render pass instances (dynamic rendering or nr_rp.c's render passes), so each counted draw gets a query of its own, begun and ended
+//   around its vkCmdDraw* inside the pass it draws in (nr_occ_begin / nr_occ_end in nr_exec.c draw). Counting only where a report can see it: from a reset until the
+//   next report (a game that resets), else from the first report on (one that reads end - begin of two reports). OQ_PER queries a submission, in its own pool, reset
+//   at its start; a report adds its window's queries to the total at completion (sub_done, in submission order: sub_poll), a submission's end folds the window still
+//   open (OQ_FOLD).
+// Never wrongly hidden: a window in which a draw went uncounted (it returned before its draw call, no open pass, the queries used up, drawn while counting was off
+//   after a report) adds OQ_UNSURE samples, so its report reads visible, as before. DM_VK_OCCLUSION=0: every report 0xffff as before; =1 on for every game.
+//   Default: on for Legends: Z-A (Lumiose Native) only, until the other games are checked
+// (OQ_PER, OQ_UNSURE: at the top)
+enum { OQ_REPORT, OQ_FOLD, OQ_ZERO };   // nr_cpu_write mode 3's oqm: add the window and write the total / only add it / zero the total
+static uint64_t g_oq_acc;               // the counter's total (completion side, under g_dmu)
+static uint64_t g_oq_stat[4];           // reports, unsure reports, queries read, reports that read 0
+static int g_oq_cnt, g_oq_resets, g_oq_open, g_oq_issued; static uint32_t g_oq_missed;   // (recording side: see nr_occ_begin)
+static pthread_mutex_t g_dmu = PTHREAD_MUTEX_INITIALIZER;   // (completions in submission order while counting: sub_poll)
+int nr_occ_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_VK_OCCLUSION"); v = e ? atoi(e) != 0 : DM_PORT_LUMIOSE;
+        if (v) NLOG("occlusion queries: the samples the game's draws pass, %s (DM_VK_OCCLUSION=0: every report reads visible)", N.oq_precise ? "counted exactly" : "counted as any / none (no precise occlusion queries on this driver)");
+        else NLOG("occlusion queries: every report reads visible (DM_VK_OCCLUSION=%s)", e ? e : "unset: off for this game"); }
+    return v;
+}
+int nr_vb_sizes_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_VB_SIZE"); v = e ? atoi(e) != 0 : DM_PORT_LUMIOSE; } return v; }
+static void oq_push(nr_sub *s, int mode, void *addr, uint32_t q) {   // the queries since the last report or reset, handed to the completion
+    if (s->ncw == s->capcw) { s->capcw = s->capcw ? 2 * s->capcw : 64; s->cw = realloc(s->cw, s->capcw * sizeof *s->cw); }
+    s->cw[s->ncw++] = (nr_cpu_write){ addr, 3, q, (uint16_t)s->oq_w0, (uint16_t)(s->noq - s->oq_w0), (uint8_t)(s->oq_u || (mode == OQ_REPORT && g_oq_missed)), (uint8_t)mode };
+    s->oq_w0 = s->noq; s->oq_u = 0;
+}
+void nr_occ_reset(void) {   // samples passed: the total zeroed where the GPU gets here, and counting from here to the next report
+    nr_sub *s = g_nr_sub; if (!s || !s->oq) return;
+    s->oq_w0 = s->noq; s->oq_u = 0; oq_push(s, OQ_ZERO, NULL, 0); g_oq_resets = 1; g_oq_cnt = 1; g_oq_missed = 0;
+}
+void nr_occ_report(void *addr, int in_pass) {
+    nr_sub *s = g_nr_sub; if (!s) return;
+    if (!s->oq) { nr_report_counter(addr, NVN_COUNTER_TYPE_SAMPLES_PASSED, in_pass); return; }   // (no pool: visible, as before)
+    uint32_t q = 0;
+    if (s->rq && s->nrq < RQ_END) { q = (uint32_t)++s->nrq; if (in_pass) s->rq_pend++; else nrv.vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->rq, q - 1); }
+    oq_push(s, OQ_REPORT, addr, q); g_oq_missed = 0; g_oq_cnt = !g_oq_resets;
+}
+void nr_occ_draw_pre(void) { g_oq_issued = 0; }
+void nr_occ_draw_post(void) { nr_sub *s = g_nr_sub; if (!g_oq_issued && g_oq_cnt && s && s->oq) s->oq_u = 1; }
+void nr_occ_issued(void) { g_oq_issued = 1; }
+void nr_occ_begin(VkCommandBuffer cb, int in_pass) {
+    g_oq_issued = 1;
+    nr_sub *s = g_nr_sub; if (!s || !s->oq) return;
+    if (!g_oq_cnt) { if (g_oq_resets) g_oq_missed++; return; }
+    if (!in_pass || s->noq >= OQ_PER) { s->oq_u = 1; return; }
+    nrv.vkCmdBeginQuery(cb, s->oq, (uint32_t)s->noq, N.oq_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); g_oq_open = 1;
+}
+void nr_occ_end(VkCommandBuffer cb) { nr_sub *s = g_nr_sub; if (g_oq_open && s) { nrv.vkCmdEndQuery(cb, s->oq, (uint32_t)s->noq); s->noq++; g_oq_open = 0; } }
+static void oq_apply(nr_sub *s, const nr_cpu_write *w) {   // completion, in submission order
+    if (w->oqm == OQ_ZERO) { g_oq_acc = 0; return; }
+    uint64_t sum = w->oqu ? OQ_UNSURE : 0;
+    if (w->oqn) { uint64_t r[OQ_PER];
+        VkResult e = nrv.vkGetQueryPoolResults(N.dev, s->oq, w->oq0, w->oqn, sizeof(uint64_t) * w->oqn, r, 8, VK_QUERY_RESULT_64_BIT);
+        if (e != VK_SUCCESS) { NRED_ONCE(166, "occlusion query results not ready at completion (%d): read as visible", e); sum += OQ_UNSURE; }
+        else for (uint32_t i = 0; i < w->oqn; i++) sum += N.oq_precise ? r[i] : r[i] ? 64 : 0;   // (not precise: any samples read as 64, a small box's worth)
+        g_oq_stat[2] += w->oqn; }
+    g_oq_acc += sum;
+    if (w->oqm != OQ_REPORT) return;
+    g_oq_stat[0]++; if (w->oqu) g_oq_stat[1]++; if (!g_oq_acc) g_oq_stat[3]++;
+    if (g_oq_stat[0] == 60 || g_oq_stat[0] % 3600 == 0) NLOG("occlusion queries: %llu reports, %llu of them unsure (read visible), %llu read 0 (hidden); %llu draws counted",
+        (unsigned long long)g_oq_stat[0], (unsigned long long)g_oq_stat[1], (unsigned long long)g_oq_stat[3], (unsigned long long)g_oq_stat[2]);
+    uint64_t t = guest_ticks(); if (w->value && s->rq) t = report_time(s, w->value, t); if (t < g_rt_last) t = g_rt_last; g_rt_last = t;
+    uint64_t rec[2] = { g_oq_acc, t }; memcpy(w->ptr, rec, sizeof rec);
+}
 static void sub_done(nr_sub *s) {   // its fence passed: the CPU side of its events, then it is free
     gpu_time(s); nr_frame_gpu_pending(s->frame, -1);
     for (int i = 0; i < s->ncw; i++) { nr_cpu_write *w = &s->cw[i];
-        if (w->mode == 1) __atomic_fetch_add((uint32_t *)w->ptr, w->value, __ATOMIC_SEQ_CST);
+        if (w->mode == 3) oq_apply(s, w);
+        else if (w->mode == 1) __atomic_fetch_add((uint32_t *)w->ptr, w->value, __ATOMIC_SEQ_CST);
         else if (w->mode == 2) {   // a counter report: occlusion counts are not measured (reported as visible, as the older engine does); timestamps on the guest's clock
             uint32_t type = w->value & 0xffffu, q = w->value >> 16; uint64_t t = guest_ticks();
             if (q && s->rq) t = report_time(s, q, t); if (t < g_rt_last) t = g_rt_last; g_rt_last = t;
@@ -357,7 +439,17 @@ static void sub_done(nr_sub *s) {   // its fence passed: the CPU side of its eve
 static int sub_poll(nr_sub *s, uint64_t timeout) {
     if (!s->busy) return 1;
     if (nrv.vkWaitForFences(N.dev, 1, &s->fence, VK_TRUE, timeout) != VK_SUCCESS) return 0;
-    sub_done(s); return 1;
+    if (!nr_occ_on()) { sub_done(s); return 1; }
+    // counting occlusion: the samples-passed total runs across submissions, so completions go in submission order (nr_wait polls the slots in index order) and
+    //   one at a time; the older ones first (their fences passed before this one's)
+    pthread_mutex_lock(&g_dmu);
+    while (s->busy) {
+        nr_sub *o = s; for (int i = 0; i < NSUB; i++) if (g_subs[i].busy && g_subs[i].value < o->value) o = &g_subs[i];
+        if (o != s) nrv.vkWaitForFences(N.dev, 1, &o->fence, VK_TRUE, UINT64_MAX);
+        sub_done(o);
+    }
+    pthread_mutex_unlock(&g_dmu);
+    return 1;
 }
 void *nr_arena(VkDeviceSize n, VkDeviceSize align, VkBuffer *b, VkDeviceSize *off) {
     nr_sub *s = g_nr_sub; if (!s) { NRED_ONCE(1, "scratch memory asked for outside a submission"); return NULL; }
@@ -444,6 +536,7 @@ void nr_sub_begin(void) {
     nrv.vkBeginCommandBuffer(s->cb, &bi);
     s->frame = nr_cur_frame(); nr_frame_gpu_pending(s->frame, 1);
     if (s->rq) { nrv.vkCmdResetQueryPool(s->cb, s->rq, 0, RQ_PER); s->nrq = s->rq_pend = 0; }
+    if (s->oq) { nrv.vkCmdResetQueryPool(s->cb, s->oq, 0, OQ_PER); s->noq = s->oq_w0 = 0; s->oq_u = 0; }   // (occlusion queries: before any pass, in the first part)
     if (s->qp) { nrv.vkCmdResetQueryPool(s->cb, s->qp, 0, 128); nrv.vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s->qp, 0); s->nq = 0; }
     g_nr_sub = s;
 }
@@ -476,6 +569,7 @@ uint64_t nr_sub_splits(void) { return g_splits; }
 uint64_t nr_sub_commit(void) {
     nr_sub *s = g_nr_sub; if (!s) return g_fence_next - 1;
     nr_exec_flush();
+    if (s->oq && (s->noq > s->oq_w0 || s->oq_u)) oq_push(s, OQ_FOLD, NULL, 0);   // (occlusion queries: the window still open, added to the total at completion)
     if (s->rq && s->nrq) { nr_report_flush(s->cb); nrv.vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->rq, RQ_END); }
     if (s->qp && s->nq < 64) { nrv.vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s->qp, (uint32_t)s->nq * 2 + 1); s->nq++; s->qon = 1; }
     nrv.vkEndCommandBuffer(s->cb);
