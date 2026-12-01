@@ -14,6 +14,13 @@ int golden_be_pool_of(uint64_t addr, uint64_t *lo, uint64_t *hi) {
     if (i >= 0) { *lo = (uint64_t)g_pools[i].base; *hi = (uint64_t)(g_pools[i].base + g_pools[i].size); }
     pthread_mutex_unlock(&g_mu); return i >= 0;
 }
+int golden_be_read_moved(void *dst, uint64_t addr, size_t n) {   // a pool on the driver's memory (moved_from, or its dma-buf mapped over the game's pages: fdmapped): mapped
+    // read-write, but a device mapping process_vm_readv refuses (EFAULT)
+    pthread_mutex_lock(&g_mu); int i = pool_find_linear(addr, 1);
+    int ok = i >= 0 && (g_pools[i].moved_from || g_pools[i].fdmapped) && addr + n <= (uint64_t)(g_pools[i].base + g_pools[i].size);
+    if (ok) memcpy(dst, (const void *)(uintptr_t)addr, n);   // (under the lock: the pool cannot go away meanwhile)
+    pthread_mutex_unlock(&g_mu); return ok;
+}
 int golden_be_treg_n(void) { pthread_mutex_lock(&g_rmu); int n = g_ntreg; pthread_mutex_unlock(&g_rmu); return n; }
 int golden_be_treg_get(int id, tex_t *t, view_t *v, int *has_v) {
     pthread_mutex_lock(&g_rmu); int ok = id >= 0 && id < g_ntreg && g_treg[id].ok;
@@ -198,6 +205,7 @@ int golden_be_tex_fill(const golden_texi *h, const uint8_t *data, size_t n) {
     vtex *x = tex_res(&h->t);
     if (!x || !x->img) { VLOG("[RED] golden: no image for texture ser=%llu (format %#x)", (unsigned long long)h->t.serial, h->nvnfmt); return 0; }
     int depth = (x->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0, stencil = (x->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+    if (stencil) g_st_used = 0xff;   // (stencil from earlier frames: any bit, st_bits)
     if (x->w != h->w || x->h != h->h || x->levels != h->levels || (x->is3d ? x->d != h->d : x->layers != h->layers) || (h->kind == 0) != (!depth && !stencil)) {
         VLOG("[RED] golden: texture ser=%llu is %ux%ux%u, %u levels here, %ux%ux%u, %u levels recorded: not filled", (unsigned long long)h->t.serial, x->w, x->h, x->is3d ? x->d : x->layers, x->levels, h->w, h->h, h->is3d ? h->d : h->layers, h->levels);
         return 0; }
