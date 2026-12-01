@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""The game renderer's hook table (DM_GR=1): which of Sword and Shield 1.3.2's graphics functions go to which host function.
+
+  python3 dm/gfx/gr/gr_table.py <shield main .orig.bin> <sword main .orig.bin> <arceus 1.1.1 main ELF>      writes gr_hooks.inc next to this file (generated: edit HOOKS here, not it)
+  (the Arceus ELF: D:/Decomp data/arceus_re_full/arceus_main.elf, where main+X sits at file offset X + 0x2000)
+
+Each entry: the Shield 1.3.2 main offset, Sword's shift from it (checked here: the same words must sit there), the check the loader compares at load (dm/host/loader.c
+gr_words_check: FNV-1a over the first 8 instructions with the immediates of B / BL / ADRP / ADR masked out), and the host function (dm/gfx/gr).
+"""
+import os, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# (host function, Shield main offset, Sword shift). The block main+0x189c000.. (Nintendo's nn::gfx 7.3.2: its NVN backend) is 0x90 earlier in Sword
+G = -0x90
+# Stage 1 (DM_GR=1): copies that call NVN as the game did (proved the seam on the S25+, 2026-11-30)
+HOOKS1 = [
+    ('gr_buffer_range',           0x189c8e0, G),
+    ('gr_cmd_begin',              0x189cbf0, G),
+    ('gr_cmd_end',                0x189cc50, G),
+    ('gr_draw_indexed',           0x189cd70, G),
+    ('gr_draw_indexed_instanced', 0x189cdf0, G),
+    ('gr_bind_vertex_layout',     0x189d120, G),
+    ('gr_bind_vertex_buffer',     0x189d290, G),
+    ('gr_barrier',                0x189def0, G),
+    ('gr_cmd_call',               0x189df70, G),
+    ('gr_set_pool',               0x189dfb0, G),
+    ('gr_bind_uniform_buffer',    0x189e1b0, G),
+]
+# Stage 2 (DM_GR=2): nn::gfx command recording into gr's own lists, executed in Vulkan by gr_exec (gr_rec.c); no NVN
+HOOKS2 = [
+    ('grl_add_memory',               0x189cb80, G), ('grl_add_memory',             0x189cba0, G),
+    ('grl_finalize',                 0x189cb20, G),
+    ('grl_begin',                    0x189cbf0, G), ('grl_end',                    0x189cc50, G),
+    ('grl_dispatch',                 0x189cc90, G),
+    ('grl_draw',                     0x189ccb0, G), ('grl_draw_instanced',         0x189cd00, G),
+    ('grl_draw_indexed',             0x189cd70, G), ('grl_draw_indexed_instanced', 0x189cdf0, G),
+    ('grl_set_rasterizer',           0x189ce90, G), ('grl_set_blend',              0x189cf90, G),
+    ('grl_set_depth_stencil',        0x189d040, G), ('grl_set_vertex_state',       0x189d120, G),
+    ('grl_set_shader',               0x189d180, G), ('grl_set_render_targets',     0x189d1e0, G),
+    ('grl_set_vertex_buffer',        0x189d290, G), ('grl_set_viewport_scissor',   0x189d2e0, G),
+    ('grl_copy_buffer',              0x189d3f0, G),
+    ('grl_clear_color',              0x189dba0, G), ('grl_clear_depth_stencil',    0x189ddb0, G),
+    ('grl_resolve',                  0x189ded0, G),
+    ('grl_flush_memory',             0x189def0, G), ('grl_invalidate_memory',      0x189df20, G),
+    ('grl_call',                     0x189df70, G), ('grl_set_pool',               0x189dfb0, G),
+    ('grl_write_timestamp',          0x189e000, G), ('grl_set_line_width',         0x189e040, G),
+    ('grl_set_viewports',            0x189e060, G), ('grl_set_scissors',           0x189e130, G),
+    ('grl_set_constant_buffer_desc', 0x189e1b0, G), ('grl_set_texture',            0x189e210, G),
+    ('grl_set_texel_fetch',          0x189e290, G), ('grl_set_constant_buffer',    0x189e310, G),
+    ('grl_set_storage_buffer',       0x189e380, G),
+    ('grl_execute',                  0x18a2c20, G),
+    ('grl_copy_image',               0x189d470, G), ('grl_buffer_to_image',        0x189d600, G),
+    ('grl_image_to_buffer',          0x189d7e0, G), ('grl_blit',                   0x189d9c0, G),
+]
+HOOKS = [h + (1,) for h in HOOKS1] + [h + (2,) for h in HOOKS2]
+# Legends: Arceus 1.1.1, stage 1 (DM_GR=1): copies of Game Freak's own NVN renderer that call NVN as the game did (gr_api_arc.c). (host function, main offset)
+ARC1 = [
+    ('arc_bind_uniform_buffer', 0x2a9cd4c),
+    ('arc_draw',                0x2aaa8b0),
+    ('arc_bind_storage_buffer', 0x2a9ce4c),   # (these three record gr's commands themselves when the buffer records into gr: one function for both stages)
+    ('arc_bind_texture',        0x2a9cf4c),
+    ('arc_bind_image',          0x2a9d08c),
+    ('arc_pass_begin',          0x2ab0408),
+    ('arc_pass_clear',          0x2ab06f0),
+    ('arc_material_draw',       0x2aaa398),
+    ('arc_tf_draw',             0x2aaa488),
+]
+# stage 2 (DM_GR=2): the same functions recording gr's own commands (each command buffer records into a gr list then: gr_rec.c gr_nvn_begin)
+ARC2 = [
+    ('arcl_bind_uniform_buffer', 0x2a9cd4c),
+    ('arcl_draw',                0x2aaa8b0),
+    ('arc_bind_storage_buffer',  0x2a9ce4c),
+    ('arc_bind_texture',         0x2a9cf4c),
+    ('arc_bind_image',           0x2a9d08c),
+    ('arc_pass_begin',           0x2ab0408),
+    ('arc_pass_clear',           0x2ab06f0),
+    ('arc_material_draw',        0x2aaa398),
+    ('arc_tf_draw',              0x2aaa488),
+]
+ARC_FILE_D = 0x2000
+
+def check(b, off):
+    h = 2166136261
+    for i in range(8):
+        w = int.from_bytes(b[off + 4 * i:off + 4 * i + 4], 'little')
+        if (w & 0x7c000000) == 0x14000000: w &= 0xfc000000
+        elif (w & 0x1f000000) == 0x10000000: w &= 0x9f00001f
+        for k in range(4): h = ((h ^ ((w >> (8 * k)) & 0xff)) * 16777619) & 0xffffffff
+    return h
+
+def main():
+    sh, sw, ar = open(sys.argv[1], 'rb').read(), open(sys.argv[2], 'rb').read(), open(sys.argv[3], 'rb').read()
+    out, bad = [], 0
+    for fn, off, d, mode in HOOKS:
+        c = check(sh, off)
+        if check(sw, off + d) != c: print('Sword differs at main+%#x%+#x (%s)' % (off, d, fn)); bad += 1
+        out.append('    { %d, 1, { %#x, %d, %#010x, (void *)%s, "%s" } },' % (mode, off, d, c, fn, fn))
+    for fn, off, mode in [h + (1,) for h in ARC1] + [h + (2,) for h in ARC2]:
+        w0 = int.from_bytes(ar[off + ARC_FILE_D:off + ARC_FILE_D + 4], 'little')
+        if (w0 & 0xffc00000) != 0xa9800000 and (w0 & 0xffe00fe0) != 0xf8000fe0 and (w0 & 0xff8003ff) != 0xd10003ff:
+            print('Arceus main+%#x (%s) does not start with a prologue (STP / STR pre-index, SUB SP): wrong file?' % (off, fn)); bad += 1
+        out.append('    { %d, 3, { %#x, 0, %#010x, (void *)%s, "%s" } },' % (mode, off, check(ar, off + ARC_FILE_D), fn, fn))
+    if bad: sys.exit('%d entries differ (Sword) or look wrong (Arceus): nothing written' % bad)
+    open(os.path.join(HERE, 'gr_hooks.inc'), 'w', newline='\n').write('// generated by gr_table.py: do not edit\n' + '\n'.join(out) + '\n')
+    print('gr_hooks.inc: %d hooks' % len(out))
+
+if __name__ == '__main__':
+    main()

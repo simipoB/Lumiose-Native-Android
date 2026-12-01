@@ -1,0 +1,571 @@
+// The game renderer, stage 2: a submitted gr list (gr_cl.h) run in Vulkan through the native renderer (gr_vk.h).
+//
+// - State is kept as the lists set it (gr_draw_state / gr_bindings), the way the NVN backend left it on the GPU: a nested list inherits its caller's state and
+//   leaves its own behind.
+// - Passes are all-secondary. A pass begins lazily at its first draw (or clear) after the targets are set; draws made directly in a list go into a one-time
+//   secondary for that stretch of the pass.
+// - A nested list (CallCommandBuffer) that only draws and sets state (the model renderer's static mesh lists) becomes a secondary of its own, kept in a cache keyed
+//   by (list, recording serial, the pass's targets, a hash of the state it was entered with), and reused while all of those match: most of the frame is then
+//   vkCmdExecuteCommands of secondaries made frames ago. On a hit the list is still walked for its state effects only (no Vulkan work), so what follows sees the
+//   state the list left. A nested list that sets targets, clears, copies or dispatches is walked inline.
+#include "gr_api.h"
+#include "gr_cl.h"
+#include "gr_vk.h"
+#include "../../host/dm.h"
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <unistd.h>
+
+// ---------- State ----------
+static gr_draw_state S;
+static gr_bindings B;
+static void state_reset(void) {
+    memset(&S, 0, sizeof S); memset(&B, 0, sizeof B);
+    for (int i = 0; i < 8; i++) S.blend[i] = (blend_st){ (uint64_t)i, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_FUNC_ONE, NVN_BLEND_FUNC_ZERO, NVN_BLEND_EQUATION_ADD, NVN_BLEND_EQUATION_ADD };
+    S.color = (color_st){ 0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS }; S.chmask.mask = 0xffffffffu;
+    S.poly = (poly_st){ NVN_FACE_NONE, NVN_FRONT_FACE_CCW, NVN_POLYGON_MODE_FILL, 0 };
+    S.ds = (ds_st){ 0, 1, NVN_DEPTH_FUNC_LESS, 0, NVN_STENCIL_FUNC_ALWAYS, NVN_STENCIL_FUNC_ALWAYS, 1, 1, 1, 1, 1, 1 };
+    S.st_vmask[0] = S.st_vmask[1] = S.st_wmask[0] = S.st_wmask[1] = 0xff; S.line_width = 1;
+    for (int i = 0; i < 16; i++) S.dr[i][1] = 1;   // (depth range 0..1 until the game sets one, as NVN and nr_exec.c: left 0..0 it flattened every draw made before the first depth range)
+}
+
+// ---------- Passes ----------
+static struct {
+    p_set_rt rt; int rt_set;          // the targets the lists set (pending until the pass begins)
+    int open; gr_vk_cb *sec;          // a pass is open; the one-time secondary taking direct draws, if one is open
+    int sec_draws;                    // draws in it (a clear alone does not make nested lists walk into it: cached_call)
+    uint64_t rt_key;                  // the open pass's targets (part of the cache key)
+} P;
+static gr_vk_cb *g_transient[4096]; static int g_ntransient;   // this frame's one-time secondaries, freed at frame end
+static void sec_flush(void) { if (!P.sec) return; gr_vk_secondary_end(P.sec); gr_vk_execute(P.sec); if (g_ntransient < 4096) g_transient[g_ntransient++] = P.sec; else gr_vk_secondary_free(P.sec); P.sec = NULL; P.sec_draws = 0; }
+static void pass_end(void) { if (!P.open) return; sec_flush(); gr_vk_pass_end(); P.open = 0; }
+static uint64_t hash(const void *p, size_t n, uint64_t h) {   // (8 bytes a step: the state hash runs at every nested call whose entry state changed)
+    const uint8_t *b = p; size_t i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 0x9e3779b97f4a7c15ull; h ^= h >> 29; }
+    for (; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    return h;
+}
+// the NVN barrier bits an nn::gfx flush / invalidate stands for (as its NVN backend: +0x189def0 / +0x189df20)
+static uint32_t barrier_bits(int op, uint32_t f) { return op == GRC_FLUSH ? ((f & 0x49c0) ? 1u : 0u) : (((f >> 6) & 0x48) | ((f & 0x4020) ? 0x10u : 0) | ((f & 0x2050) ? 0x20u : 0)); }
+static int g_dirty = 1;   // the state changed since the state hash was last taken
+static uint64_t g_sk;
+static uint64_t g_passes;   // (passes begun: the timing log's count)
+static int pass_begin(const p_clear_ds *cds) {
+    if (P.open) return 1;
+    if (!gr_vk_pass_begin(&P.rt, NULL, 0, cds)) return 0;
+    g_passes++;
+    P.open = 1; P.rt_key = hash(&P.rt, sizeof P.rt, 0xcbf29ce484222325ull);
+    return 1;
+}
+static uint64_t g_rt_merged;
+static void set_rt(const p_set_rt *rt) {   // (the same targets again: the pass stays open, as nr_exec.c's, no store, barrier and load in between)
+    if (P.open && P.rt_set && !memcmp(rt, &P.rt, sizeof *rt)) { g_rt_merged++; return; }
+    pass_end(); P.rt = *rt; P.rt_set = 1;
+}
+static void set_rt_views(int n, const void *const *color, const void *depth) {
+    p_set_rt nrt; memset(&nrt, 0, sizeof nrt);
+#define P_rt nrt
+    P_rt.n = n;
+    // nn::gfx ColorTargetViewImpl / DepthStencilViewImpl: +8 the NVNtexture (the host's tex_t), +0x10 the NVNtextureView (the host's view_t)
+    for (int i = 0; i < n && i < 8; i++) { const uint8_t *v = color[i]; if (!v) continue;
+        P_rt.color[i] = *(const tex_t *const *)(v + 8); const view_t *tv = *(const view_t *const *)(v + 0x10); if (tv) { P_rt.cview[i] = *tv; P_rt.has_cview[i] = 1; } }
+    if (depth) { const uint8_t *v = depth; P_rt.depth = *(const tex_t *const *)(v + 8); const view_t *tv = *(const view_t *const *)(v + 0x10); if (tv) { P_rt.dview = *tv; P_rt.has_dview = 1; } }
+#undef P_rt
+    set_rt(&nrt);
+}
+
+// ---------- State from nn::gfx objects (layouts: galar-re/ghidra-out/gfl-gfx-api.md, the NVN backend's binds) ----------
+static void apply_raster(const uint8_t *rs) {   // +0 NVNpolygonState, +4 NVNmultisampleState, +0x20 units, +0x24 clamp, +0x28 factor, +0x2d flags
+    memcpy(&S.poly, rs, sizeof S.poly); memcpy(&S.ms, rs + 4, sizeof S.ms);
+    S.po.factor = *(const float *)(rs + 0x28); S.po.units = *(const float *)(rs + 0x20); S.po.clamp = *(const float *)(rs + 0x24);
+    uint8_t f = rs[0x2d]; S.depth_clamp = !(f & 2); S.rast_discard = !(f & 4);
+}
+static void apply_blend(const uint8_t *bs) {    // +0 NVNblendState array (8 bytes each, its own target index), +0x25 count, +8 colour, +0xc channel mask, +0x10 blend colour
+    const blend_st *b = *(const blend_st *const *)bs; int n = bs[0x25];
+    for (int i = 0; i < n && b; i++) { int t = (int)b[i].target; if (t < 8) S.blend[t] = b[i]; }
+    memcpy(&S.chmask, bs + 0xc, sizeof S.chmask); memcpy(&S.color, bs + 8, sizeof S.color); memcpy(S.blend_color, bs + 0x10, 16);
+}
+static void apply_ds(const uint8_t *ds) {       // +0 NVNdepthStencilState, +8 value mask, +0xc write mask, +0x10 back reference, +0x14 front reference
+    memcpy(&S.ds, ds, sizeof S.ds);
+    S.st_vmask[0] = S.st_vmask[1] = *(const uint32_t *)(ds + 8); S.st_wmask[0] = S.st_wmask[1] = *(const uint32_t *)(ds + 0xc);
+    S.st_ref[1] = *(const uint32_t *)(ds + 0x10); S.st_ref[0] = *(const uint32_t *)(ds + 0x14);
+}
+static void apply_vertex(const uint8_t *vs) {   // +4 stream count, +8 attribute count, +0x10 the stream states, +0x18 the attribute states
+    int ns = *(const int32_t *)(vs + 4), na = *(const int32_t *)(vs + 8); if (ns > 16) ns = 16; if (na > 16) na = 16;
+    const void *st = *(void *const *)(vs + 0x10), *at = *(void *const *)(vs + 0x18);
+    S.nstream = ns; if (st && ns) memcpy(S.stream, st, 8 * (size_t)ns);
+    S.nattr = na; if (at && na) memcpy(S.attr, at, 4 * (size_t)na);
+}
+static void apply_vps(const uint8_t *v) {       // +0x10 viewport 0 (float x4), +0x20 / +0x28 its depth range (doubles), +0x30 scissor 0 (int x4); +8 count; +0 the rest
+    memcpy(S.vp[0], v + 0x10, 16); S.dr[0][0] = (float)*(const double *)(v + 0x20); S.dr[0][1] = (float)*(const double *)(v + 0x28); memcpy(S.sc[0], v + 0x30, 16);
+    int n = *(const int32_t *)(v + 8); if (n > 16) n = 16; S.nvp = S.nsc = n < 1 ? 1 : n;
+    if (n > 1) { const uint8_t *b = *(const uint8_t *const *)v; int m = n - 1;
+        for (int i = 0; i < m; i++) { memcpy(S.vp[1 + i], b + 16 * i, 16); memcpy(S.dr[1 + i], b + 16 * m + 8 * i, 8); memcpy(S.sc[1 + i], b + 24 * m + 16 * i, 16); } }
+}
+
+// ---------- Clears and copies outside passes (as nn::gfx's NVN backend did them: galar-re/ghidra-out/nvn-wrappers-dec.c) ----------
+// +0x189dba0 clear colour: the view's whole level (its layers, or the range given). Done as a pass of its own on that view whose load clears it; the targets the
+//   lists set stay as they were (nn::gfx's clear does not touch them)
+static void clear_color(const grc_clear_color *c) {
+    pass_end();
+    p_set_rt keep = P.rt; int keep_set = P.rt_set;
+    const void *v = c->view; set_rt_views(1, &v, NULL);
+    if (c->layers > 0) { P.rt.cview[0].set_layers = 1; P.rt.cview[0].min_layer = (uint16_t)c->base_layer; P.rt.cview[0].nlayers = (uint16_t)c->layers; P.rt.has_cview[0] = 1; }
+    p_clear_color cc = { 0, 0xf, { c->rgba[0], c->rgba[1], c->rgba[2], c->rgba[3] } };
+    if (gr_vk_pass_begin(&P.rt, &cc, 1, NULL)) { g_passes++; gr_vk_pass_end(); }
+    P.rt = keep; P.rt_set = keep_set;
+}
+// +0x189d600 / +0x189d7e0 buffer <-> image. The region: [0] buffer offset, [1] row length (texels, 0 = the width), [2] image height (rows, 0 = tight), [3..8]
+//   x y z w h d, [9] level, [10] [11] first layer and count (z / depth for 2D-array and multisample-array targets, y / height for 1D arrays). Row stride = row length x
+//   bytes per element (over the block area for compressed formats), from the game's own format tables
+static void copy_buffer_image(const grc_copy *c, int to_buffer) {
+    const uint8_t *texobj = to_buffer ? c->src : c->dst, *bufobj = to_buffer ? c->dst : c->src;
+    const tex_t *t = *(const tex_t *const *)(texobj + 8); const int32_t *r = c->r0;
+    NVNcopyRegion rg = { r[3], r[4], r[5], r[6], r[7], r[8] };
+    int tg = t->d.target;
+    if (tg == 6 || tg == 4) { rg.zoffset = r[10]; rg.depth = r[11] < 2 ? 1 : r[11]; }
+    else if (tg == 3) { rg.yoffset = r[10]; rg.height = r[11] < 2 ? 1 : r[11]; }
+    int64_t row = 0, img = 0;
+    if (r[1] || r[2]) {
+        int fmt = (int)(GR_FN(0x18a26c0, uint32_t (*)(uint32_t))((uint32_t)t->d.format) >> 8);
+        int len = r[1] ? r[1] : r[6], bpe = (int)GR_FN(0x189c440, uint32_t (*)(int))(fmt);
+        row = (int64_t)len * bpe;
+        if (GR_FN(0x189c430, uint32_t (*)(int))(fmt) & 1) { int bw = (int)GR_FN(0x189c3d0, uint32_t (*)(int))(fmt), bh = (int)GR_FN(0x189c400, uint32_t (*)(int))(fmt); row = bw * bh ? row / (bw * bh) : 0; }
+    }
+    if (r[2]) img = (int64_t)r[2] * row;
+    uint64_t addr = GR_NVN(0x2614668, uint64_t (*)(void *))(*(void *const *)(bufobj + 8)) + (uint64_t)(int64_t)r[0];   // (nvnBufferGetAddress: a host query)
+    p_copy_b2t o; memset(&o, 0, sizeof o); o.src = addr; o.tex = t; o.has_view = 1; o.view.set_levels = 1; o.view.base_level = (uint8_t)r[9]; o.view.nlevels = 1; o.r = rg;
+    p_copy_stride rs = { row, 0 }, is = { img, 1 };
+    gr_vk_copy_b2t(&o, &rs, &is, to_buffer);
+}
+// A TextureCopyRegion ([0..5] x y z w h d, [6] level, [7] [8] first layer and count) as NVN's region for a texture of this target (layers go in z / depth for
+//   2D-array and multisample-array targets, in y / height for 1D arrays), and its level as a view
+static NVNcopyRegion tex_region(const int32_t *r, int tg, view_t *v) {
+    NVNcopyRegion rg = { r[0], r[1], r[2], r[3], r[4], r[5] };
+    if (tg == 6 || tg == 4) { rg.zoffset = r[7]; rg.depth = r[8] < 2 ? 1 : r[8]; }
+    else if (tg == 3) { rg.yoffset = r[7]; rg.height = r[8] < 2 ? 1 : r[8]; }
+    memset(v, 0, sizeof *v); v->set_levels = 1; v->base_level = (uint8_t)r[6]; v->nlevels = 1;
+    return rg;
+}
+// +0x189d470 copy image: (dst texture, dst subresource {u16 level; u32 layer at +4}, dst x y z, src texture, src region). The destination's extent is the source's
+static void copy_image(const grc_copy *c) {
+    const tex_t *dt = *(const tex_t *const *)((const uint8_t *)c->dst + 8), *st = *(const tex_t *const *)((const uint8_t *)c->src + 8); if (!dt || !st) return;
+    p_copy_t2t o; memset(&o, 0, sizeof o); o.src = st; o.dst = dt;
+    o.sr = tex_region(c->r1, st->d.target, &o.sv); o.has_sv = 1;
+    const uint8_t *sub = (const uint8_t *)c->r0; uint16_t lvl; int32_t layer; memcpy(&lvl, sub, 2); memcpy(&layer, sub + 4, 4);
+    int tg = dt->d.target;
+    o.dr = (NVNcopyRegion){ c->x, tg == 3 ? layer : c->y, (tg | 2) == 6 ? layer : c->z, o.sr.width, o.sr.height, o.sr.depth };
+    o.dv.set_levels = 1; o.dv.base_level = (uint8_t)lvl; o.dv.nlevels = 1; o.has_dv = 1;
+    gr_vk_copy_t2t(&o);
+}
+// +0x189d9c0 blit: both regions whole, a linear filter when flags bit0 (NVN's copy flag 1)
+static void blit(const grc_copy *c) {
+    const tex_t *dt = *(const tex_t *const *)((const uint8_t *)c->dst + 8), *st = *(const tex_t *const *)((const uint8_t *)c->src + 8); if (!dt || !st) return;
+    p_copy_t2t o; memset(&o, 0, sizeof o); o.src = st; o.dst = dt;
+    o.dr = tex_region(c->r0, dt->d.target, &o.dv); o.sr = tex_region(c->r1, st->d.target, &o.sv); o.has_dv = o.has_sv = 1; o.flags = (int32_t)(c->flags & 1);
+    gr_vk_copy_t2t(&o);
+}
+// +0x189ded0 resolve: a multisample colour view into a texture, whole (the NVN backend's Downsample: the copy carries DM_COPY_RESOLVE)
+static void resolve(const grc_copy *c) {
+    const uint8_t *dst = c->dst, *sv = c->src;
+    p_copy_t2t o; memset(&o, 0, sizeof o);
+    o.src = *(const tex_t *const *)(sv + 8); o.dst = *(const tex_t *const *)(dst + 8);
+    const view_t *v = *(const view_t *const *)(sv + 0x10); if (v) { o.sv = *v; o.has_sv = 1; }
+    if (!o.src || !o.dst) return;
+    o.sr = (NVNcopyRegion){ 0, 0, 0, (int)o.src->d.width, (int)o.src->d.height, 1 }; o.dr = (NVNcopyRegion){ 0, 0, 0, (int)o.dst->d.width, (int)o.dst->d.height, 1 };
+    o.flags = DM_COPY_RESOLVE;
+    gr_vk_copy_t2t(&o);
+}
+
+// ---------- The walk ----------
+typedef struct cache_ent { const gr_list *l; uint64_t serial, rt_key, state_key; gr_vk_cb *cb; struct cache_ent *next; uint64_t last; } cache_ent;
+enum { CH = 4096 };
+static cache_ent *g_cache[CH];
+// Kept secondaries go when unused for a while, and the oldest when there are too many: each holds the driver's own memory (on Adreno four mappings, 16 to
+//   128 KB: S25+ 11-30, about 6.8k kept in a field load took the process to its mapping limit). Lists called once (a load's) or under many states piled up
+static uint64_t g_sub_no; static int g_ncache;
+static int g_built_sub; enum { SUB_BUDGET = 1024, SPLIT_AT = 1200 };   // (new kept secondaries in this submission)
+enum { CACHE_AGE = 240, CACHE_MAX = 1536 };
+static void cache_evict(void) {
+    uint64_t age = CACHE_AGE;
+    for (;;) {
+        for (int i = 0; i < CH; i++) { cache_ent **pp = &g_cache[i];
+            while (*pp) { cache_ent *d = *pp; if (g_sub_no - d->last > age) { *pp = d->next; gr_vk_secondary_free(d->cb); free(d); g_ncache--; } else pp = &d->next; } }
+        if (g_ncache <= CACHE_MAX || !age) break;
+        age /= 2;   // (still too many: younger ones go too, down to all not used in this submission: a load's submissions each used thousands, S25+ 11-30)
+    }
+}
+static uint64_t g_hits, g_misses, g_draws, g_inline_calls, g_cache_drops;
+static int cacheable(const gr_list *l);
+static void walk(const gr_list *l, int depth, gr_vk_cb *into, int state_only);
+
+// A submission that has made too many secondaries is sent in parts: each holds a command buffer of the driver's (Adreno: four mappings, ~240 KB), none can go
+//   before the GPU has run them, and a load's submission (thousands of short passes, one 7 s frame) made enough to run the process out of mappings (S25+ 11-30).
+//   The part so far is submitted and waited for, its one-frame secondaries go, and the walk goes on in a new one (the pass begun again on the same targets, loaded)
+static uint64_t g_splits;
+void gr_vk_drain(void) __attribute__((weak));
+static void split_check(void) {
+    if (g_ntransient + g_built_sub < SPLIT_AT || !gr_vk_drain) return;
+    pass_end(); gr_vk_frame_end();
+    for (int i = 0; i < g_ntransient; i++) gr_vk_secondary_free(g_transient[i]);
+    g_ntransient = 0; g_built_sub = 0;
+    gr_vk_drain(); gr_vk_frame_begin(); g_splits++;
+    if (g_ncache > CACHE_MAX) cache_evict();
+    if (g_splits == 1 || !(g_splits & 63)) LOG("[gr] a submission sent in parts (%llu parts so far): too many secondaries in one", (unsigned long long)g_splits);
+}
+static void draw_in(gr_vk_cb *into, const p_draw *dw, const p_draw_idx *di) {
+    if (S.rast_discard) {   // a transform feedback capture: on the primary, in an empty pass of its own (the open pass ends); without capturing, nothing to do
+        if (!S.tf_on) return;
+        if (into) { static int once; if (!once++) LOG("[RED] DM_GR=2: a transform feedback capture inside a kept secondary: left out"); return; }
+        pass_end(); if (gr_vk_tf_draw) gr_vk_tf_draw(&S, &B, dw); g_draws++; return; }
+    if (into) { gr_vk_draw(into, &S, &B, dw, di); g_draws++; return; }
+    if (!P.sec) split_check();
+    if (!P.open && !pass_begin(NULL)) return;
+    if (!P.sec && !(P.sec = gr_vk_secondary_begin())) return;
+    gr_vk_draw(P.sec, &S, &B, dw, di); g_draws++; P.sec_draws++;
+}
+// A nested list run from a kept secondary when (list, serial, targets, entry state) match one; else recorded into a new one (kept unless it read the game's memory).
+//   key: the list (a gr_list, or an NVN command list's handle); walker: how to walk it
+typedef void (*walker_fn)(const void *key, int depth, gr_vk_cb *into, int state_only);
+static void walk(const gr_list *l, int depth, gr_vk_cb *into, int state_only);
+static void walk_gr_w(const void *key, int depth, gr_vk_cb *into, int state_only) { walk(key, depth, into, state_only); }
+static void cached_call(const void *key, uint64_t serial, int depth, walker_fn w) {
+    if (!P.sec) split_check();
+    // (the pass is begun below only for a kept secondary: a list walked in begins it at its first draw (draw_in), so a nested list of state alone begins none.
+    //   S25+ 11-30: Adreno's vkCmdBeginRendering maps a large block each time, 11 % of the render thread)
+    // a list whose secondary was one-frame before is walked into the pass's own secondary: one more one-frame command buffer per call each frame was what
+    //   a load made thousands of (Adreno: four mappings and ~240 KB each; S25+ 11-30 the driver's own allocations failed)
+    gr_list *gl = w == walk_gr_w ? (gr_list *)key : NULL;
+    // and past a budget of new secondaries in one submission, nested lists are walked into the pass's own too: a load's submission (one 5 s frame) made tens of
+    //   thousands, each a command buffer of the driver's, none freed before the submission ends (S25+ 11-30: the process's mappings ran out inside it)
+    // and while the pass already has its own secondary open (direct draws before this call): a kept one run here would end it, and the next direct draw would
+    //   begin another, a command buffer for about every draw where the two alternate (S25+ 11-30: 7.4k alive, one draw each, in a load frame)
+    // and a recording seen for the first time: most of the game's lists are recorded anew every frame, and a secondary made for each was ~0.5 ms of Adreno's
+    //   (S25+ 11-30 field: 929 made a submission, 418 ms); one is kept only for a recording called again (static meshes, lists kept across frames)
+    //   ... and more: a list is called under a new state each time (the per-object constants rotate through buffers every frame), so the whole key, recording,
+    //   targets and state, has to have been seen before (a table of recent key hashes): 827 made a submission even so, ~380 ms
+    int first = gl && gl->seen_serial != serial; if (gl) gl->seen_serial = serial;
+    // (by default every nested list is walked in, none kept: on the S25+ field the kept secondaries cost more than they saved, 42 ms a submission against 28
+    //   walked in (11-30). DM_GR_CACHE=1 keeps them as above, for a GPU where making secondaries is cheap)
+    static int nocache = -1; if (nocache < 0) { const char *e = getenv("DM_GR_CACHE"); nocache = !(e && *e == '1'); }
+    int inl = nocache || (gl && gl->vol_hint) || g_built_sub >= SUB_BUDGET || (P.sec && P.sec_draws) || first;
+    // (the entry state's hash, ~17 KB of bindings, only for a call that may run a kept secondary: most are walked in and never need it)
+    uint64_t sk = 0;
+    if (!inl) { if (g_dirty) { g_sk = hash(&S, sizeof S, hash(&B, sizeof B, 0xcbf29ce484222325ull)); g_dirty = 0; } sk = g_sk; }
+    if (!inl) { static uint64_t seen[1 << 14];
+        uint64_t fk = hash(&sk, 8, hash(&P.rt_key, 8, hash(&serial, 8, (uint64_t)(uintptr_t)key * 0x9e3779b97f4a7c15ull))) | 1;
+        uint64_t *slot = &seen[fk >> 50]; if (*slot != fk) { *slot = fk; inl = 1; } }
+    if (inl) { g_inline_calls++; w(key, depth + 1, NULL, 0); return; }   // (direct: a cacheable list holds only state, binds and draws, so it walks as the caller would)
+    if (!P.open && !pass_begin(NULL)) return;
+    uint32_t hb = (uint32_t)(((uintptr_t)key >> 4) * 0x9e3779b97f4a7c15ull >> 52) & (CH - 1);
+    cache_ent *e = g_cache[hb];
+    while (e && !(e->l == key && e->serial == serial && e->rt_key == P.rt_key && e->state_key == sk)) e = e->next;
+    sec_flush();
+    if (e) { g_hits++; e->last = g_sub_no; gr_vk_execute(e->cb); w(key, depth + 1, NULL, 1); return; }
+    g_misses++; g_built_sub++;
+    gr_vk_cb *cb = gr_vk_secondary_begin(); if (!cb) return;
+    w(key, depth + 1, cb, 0);
+    gr_vk_secondary_end(cb); gr_vk_execute(cb);
+    if (gr_vk_cb_volatile && gr_vk_cb_volatile(cb)) { if (gl) gl->vol_hint = 1; if (g_ntransient < 4096) g_transient[g_ntransient++] = cb; else gr_vk_secondary_free(cb); return; }   // (it read the game's memory: this frame only)
+    // (stale entries for this list, from an older recording, go now; their secondaries are freed once the GPU is done with them: gr_vk_secondary_free)
+    cache_ent **pp = &g_cache[hb];
+    while (*pp) { if ((*pp)->l == key && (*pp)->serial != serial) { cache_ent *d = *pp; *pp = d->next; gr_vk_secondary_free(d->cb); free(d); g_ncache--; } else pp = &(*pp)->next; }
+    e = malloc(sizeof *e); if (!e) return;
+    *e = (cache_ent){ key, serial, P.rt_key, sk, cb, g_cache[hb], g_sub_no }; g_cache[hb] = e; g_ncache++;
+}
+static void call(const gr_list *n, int depth, gr_vk_cb *into, int state_only) {
+    if (!n || depth >= 8) return;
+    if (state_only || into || !cacheable(n)) { g_inline_calls++; walk(n, depth + 1, into, state_only); return; }
+    cached_call(n, n->serial, depth, walk_gr_w);
+}
+// A list that only sets state, binds and draws (and calls lists that do the same) can be a secondary of its own (worked out once per recording, kept on the list)
+static int cacheable_walk(const gr_list *l);
+static int nvn_list_cacheable(const uint8_t *p, int depth);
+static int nvn_op_cacheable(uint32_t op);
+static int cacheable(const gr_list *l) {
+    if (l->cacheable < 0) ((gr_list *)l)->cacheable = (int8_t)cacheable_walk(l);
+    return l->cacheable;
+}
+static int cacheable_walk(const gr_list *l) {
+    const uint8_t *p = l->first;
+    for (int guard = 0; guard < 1 << 20; guard++) {
+        const grc_hdr *h = (const grc_hdr *)p;
+        switch (h->op) {
+        case GRC_END: return 1;
+        case GRC_NEXT: { const uint8_t *nx; memcpy(&nx, h + 1, 8); p = nx; continue; }
+        case GRC_RT: case GRC_CLEAR_COLOR: case GRC_CLEAR_DS: case GRC_COPY_BUFFER: case GRC_COPY_IMAGE: case GRC_BUFFER_TO_IMAGE: case GRC_IMAGE_TO_BUFFER:
+        case GRC_BLIT: case GRC_RESOLVE: case GRC_DISPATCH: case GRC_TIMESTAMP: case GRC_CLEAR_BOUND: case GRC_CLEAR_BOUND_DS: return 0;
+        case GRC_FLUSH: case GRC_INVALIDATE: if (barrier_bits(h->op, ((const grc_bits *)(h + 1))->bits)) return 0; break;   // (a barrier ends the pass: not inside a secondary)
+        case GRC_CALL: { const grc_call *c = (const void *)(h + 1); if (c->list && !cacheable(c->list)) return 0; break; }
+        case GRC_NVN: { op_hdr oh; memcpy(&oh, h + 1, sizeof oh);
+            if (oh.op == OP_CALL) { uint64_t n; memcpy(&n, (const uint8_t *)(h + 1) + sizeof oh, 8); if (n && !nvn_list_cacheable((const uint8_t *)(uintptr_t)n, 0)) return 0; }
+            else if (!nvn_op_cacheable(oh.op)) return 0;
+            break; }
+        default: break;
+        }
+        p += h->size;
+    }
+    return 0;
+}
+static void outside(void) { pass_end(); }
+
+// ---------- NVN records inside gr lists (GRC_NVN: what SiGfx recorded through the host NVN, until it is rewritten), and NVN command lists they call ----------
+// The same state as the nn::gfx commands set, from the host's own record format (dm/gfx/nvn/nvn_obj.h, written by hle_nvn.c)
+static p_copy_stride g_row_stride, g_img_stride = { 0, 1 };
+static void walk_nvn(const uint8_t *p, int depth, gr_vk_cb *into, int state_only);
+static void walk_nvn_w(const void *key, int depth, gr_vk_cb *into, int state_only) { walk_nvn(key, depth, into, state_only); }
+static int nvn_op_cacheable(uint32_t op) {   // (an NVN record a cached secondary may hold: state, binds, draws)
+    switch (op) {
+    case OP_BEGIN: case OP_END: case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM:
+    case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_DRAW: case OP_DRAW_IDX:
+    case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_RAST_DISCARD: case OP_COPY_STRIDE: return 1;
+    default: return 0;
+    }
+}
+static int nvn_op_state(uint32_t op) { return op != OP_DRAW && op != OP_DRAW_IDX && op != OP_DISPATCH && nvn_op_cacheable(op) && op != OP_BEGIN && op != OP_END; }
+static void handles_in(uint64_t *dst, int max, const p_bind_handles *b) {
+    for (int i = 0; i < b->n && b->first + i < max; i++) {
+        uint64_t v = b->h[i];
+        if (b->defer && b->src) memcpy(&v, (const void *)(uintptr_t)(b->src + 8 * (uint64_t)i), 8);   // (BindTexturesDeferred: the handles are read where the game keeps them, now)
+        dst[b->first + i] = v;
+    }
+}
+// a clear of the targets set (NVN's ClearColor / ClearDepthStencil: an NVN record, or GRC_CLEAR_BOUND / _DS): inside the pass of those targets, begun now if it is not open
+_Static_assert(sizeof(grc_clear_bound) == sizeof(p_clear_color) && sizeof(grc_clear_bound_ds) == sizeof(p_clear_ds), "gr clears: NVN's layouts");
+_Static_assert(sizeof(grc_program) == sizeof(p_bind_program) && sizeof(grc_tf_bind) == sizeof(p_tf_bind) && sizeof(grc_tf_state) == sizeof(p_tf_state) &&
+    sizeof(grc_rast_discard) == sizeof(p_rast_discard), "gr state: NVN's layouts");
+static void clear_bound(const p_clear_color *cc, const p_clear_ds *cds) {
+    if (!P.open && !pass_begin(NULL)) return;
+    if (!P.sec && !(P.sec = gr_vk_secondary_begin())) return;
+    gr_vk_clear(P.sec, &S, cc, cds);
+}
+static void nvn_op(const op_hdr *h, const void *a, int depth, gr_vk_cb *into, int state_only) {
+    if (nvn_op_state(h->op)) g_dirty = 1;
+    switch (h->op) {
+    case OP_BEGIN: case OP_END: case OP_JUMP: break;
+    case OP_CALL: { uint64_t n; memcpy(&n, a, 8); if (!n || depth >= 8) break;
+        // (an NVN list kept as a secondary too, with DM_GR_NVN_CACHE: NVN lists carry no recording serial, so only where the caller knows they do not change, as in a
+        //   golden recording's one frame; the live game's NVN lists are SiGfx's, recorded every frame)
+        static int nc = -1; if (nc < 0) nc = getenv("DM_GR_NVN_CACHE") != NULL;
+        if (nc && !state_only && !into && nvn_list_cacheable((const uint8_t *)(uintptr_t)n, 0)) cached_call((const void *)(uintptr_t)n, 0, depth, walk_nvn_w);
+        else { g_inline_calls++; walk_nvn((const uint8_t *)(uintptr_t)n, depth + 1, into, state_only); }
+        break; }
+    case OP_SET_RT: if (!state_only && !into) { p_set_rt nrt; memcpy(&nrt, a, sizeof nrt); set_rt(&nrt); } break;
+    case OP_VIEWPORTS: { const p_viewports *v = a; for (int i = 0; i < v->n && v->first + i < 16; i++) memcpy(S.vp[v->first + i], v->v[i], 16);
+        if (v->first + v->n > S.nvp) S.nvp = v->first + v->n; break; }
+    case OP_SCISSOR: { const p_scissor *s = a; S.sc[0][0] = s->x; S.sc[0][1] = s->y; S.sc[0][2] = s->w; S.sc[0][3] = s->h; if (S.nsc < 1) S.nsc = 1; break; }
+    case OP_DEPTH_RANGE: { const p_depth_range *d = a; S.dr[0][0] = d->n; S.dr[0][1] = d->f; break; }
+    case OP_BIND_PROGRAM: { const p_bind_program *b = a; for (int st = 0; st < 6; st++) if (b->stages >> st & 1) S.bst[st] = b->prog; break; }
+    case OP_BIND_STATE: { const p_bind_state *b = a;
+        switch (b->kind) { case 0: { blend_st bs; memcpy(&bs, b->bytes, sizeof bs); if (bs.target < 8) S.blend[bs.target] = bs; break; }
+            case 1: memcpy(&S.color, b->bytes, sizeof S.color); break; case 2: memcpy(&S.chmask, b->bytes, sizeof S.chmask); break;
+            case 3: memcpy(&S.ms, b->bytes, sizeof S.ms); break; case 4: memcpy(&S.poly, b->bytes, sizeof S.poly); break; case 5: memcpy(&S.ds, b->bytes, sizeof S.ds); break; }
+        break; }
+    case OP_BIND_VATTR: { const p_bind_vattr *v = a; for (int i = 0; i < v->n && v->first + i < 16; i++) S.attr[v->first + i] = v->st[i]; S.nattr = v->first + v->n; break; }
+    case OP_BIND_VSTREAM: { const p_bind_vstream *v = a; for (int i = 0; i < v->n && v->first + i < 16; i++) S.stream[v->first + i] = v->st[i]; S.nstream = v->first + v->n; break; }
+    case OP_BIND_VBUF: { const p_bind_vbuf *v = a; for (int i = 0; i < v->n && v->first + i < 16; i++) { B.vbuf[v->first + i] = v->r[i].address; B.vbuf_size[v->first + i] = v->r[i].size; } break; }
+    case OP_BIND_UBO: case OP_BIND_SSBO: { const p_bind_buf *b = a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16) {
+        if (h->op == OP_BIND_UBO) B.ubo[b->stage][b->index] = (gr_buf){ b->addr, b->size }; else B.ssbo[b->stage][b->index] = (gr_buf){ b->addr, b->size }; } break; }
+    case OP_BIND_TEX: { const p_bind_handles *b = a; if (b->stage >= 0 && b->stage < 6) handles_in(B.tex[b->stage], 128, b); break; }
+    case OP_BIND_SAMP: { const p_bind_handles *b = a; if (b->stage >= 0 && b->stage < 6) handles_in(B.samp[b->stage], 128, b); break; }
+    case OP_BIND_IMG: { const p_bind_handles *b = a; if (b->stage >= 0 && b->stage < 6) handles_in(B.img[b->stage], 32, b); break; }
+    case OP_STENCIL: { const p_stencil *s = a; for (int f = 0; f < 2; f++) { if (!(s->face >> f & 1)) continue;   // (face: 1 front, 2 back, 3 both)
+        if (s->which == 0) S.st_vmask[f] = (uint32_t)s->value_mask; else if (s->which == 1) S.st_wmask[f] = (uint32_t)s->mask; else S.st_ref[f] = (uint32_t)s->ref; } break; }
+    case OP_POLY_OFFSET: S.po = *(const p_poly_offset *)a; break;
+    case OP_BLEND_COLOR: memcpy(S.blend_color, ((const p_blend_color *)a)->rgba, 16); break;
+    case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_depth_clamp *)a)->on; break;
+    case OP_RAST_DISCARD: S.rast_discard = ((const p_rast_discard *)a)->on; break;
+    case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) S.tf[b->index] = *b; break; }
+    case OP_TF_STATE: { const p_tf_state *b = a;   // begin writes from each buffer's start; pause / resume keep the positions (as nr_exec.c: the game's control buffer is not used)
+        if (b->what == 0) { S.tf_on = 1; memset(S.tf_off, 0, sizeof S.tf_off); } else S.tf_on = b->what == 3; break; }
+    case OP_SET_TEX_POOL: B.tex_pool = ((const p_set_pool *)a)->pool; break;
+    case OP_SET_SAMP_POOL: B.samp_pool = ((const p_set_pool *)a)->pool; break;
+    case OP_COPY_STRIDE: { const p_copy_stride *c = a; if (c->image) g_img_stride = *c; else g_row_stride = *c; break; }
+    case OP_DRAW: if (!state_only) draw_in(into, a, NULL); break;
+    case OP_DRAW_IDX: if (!state_only) draw_in(into, NULL, a); break;
+    case OP_DISPATCH: if (!state_only && !into) { outside(); gr_vk_dispatch(&S, &B, a); } break;
+    case OP_CLEAR_COLOR: case OP_CLEAR_DS: if (!state_only && !into) clear_bound(h->op == OP_CLEAR_COLOR ? a : NULL, h->op == OP_CLEAR_DS ? a : NULL); break;
+    case OP_BARRIER: if (!state_only && !into) { uint32_t bits = (uint32_t)*(const int32_t *)a; if (bits) { if (P.open) pass_end(); else gr_vk_barrier(bits); } } break;
+    case OP_COPY_B2B: if (!state_only && !into) { uint64_t s, d, n; memcpy(&s, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); outside(); gr_vk_copy_buffer(d, s, n); } break;
+    case OP_UPDATE_UB: if (!state_only && !into) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); outside(); gr_vk_update_buffer(d, n, (const uint8_t *)a + 16); } break;
+    case OP_COPY_B2T: case OP_COPY_T2B: if (!state_only && !into) { outside(); gr_vk_copy_b2t(a, &g_row_stride, &g_img_stride, h->op == OP_COPY_T2B); } break;
+    case OP_COPY_T2T: if (!state_only && !into) { outside(); gr_vk_copy_t2t(a); } break;
+    case OP_CLEAR_TEX: if (!state_only && !into) { outside(); gr_vk_clear_tex(a); } break;
+    default: if (!state_only && !into) { outside(); gr_vk_nvn_op(h, a); } break;   // (CPU-visible effects)
+    }
+}
+static void walk_nvn(const uint8_t *p, int depth, gr_vk_cb *into, int state_only) {
+    for (int guard = 0; guard < 1 << 22; guard++) {
+        op_hdr h; memcpy(&h, p, sizeof h); const uint8_t *a = p + sizeof h;
+        if (h.op == OP_END) return;
+        if (h.op == OP_JUMP) { uint64_t n; memcpy(&n, a, 8); p = (const uint8_t *)(uintptr_t)n; continue; }
+        nvn_op(&h, a, depth, into, state_only);
+        if (!h.size) return;
+        p += h.size;
+    }
+}
+static int nvn_list_cacheable(const uint8_t *p, int depth) {
+    for (int guard = 0; guard < 1 << 22; guard++) {
+        op_hdr h; memcpy(&h, p, sizeof h);
+        if (h.op == OP_END) return 1;
+        if (h.op == OP_JUMP) { uint64_t n; memcpy(&n, p + sizeof h, 8); p = (const uint8_t *)(uintptr_t)n; continue; }
+        if (h.op == OP_CALL) { uint64_t n; memcpy(&n, p + sizeof h, 8); if (depth >= 8 || (n && !nvn_list_cacheable((const uint8_t *)(uintptr_t)n, depth + 1))) return 0; }
+        else if (!nvn_op_cacheable(h.op)) return 0;
+        if (!h.size) return 0;
+        p += h.size;
+    }
+    return 0;
+}
+static void walk(const gr_list *l, int depth, gr_vk_cb *into, int state_only) {
+    const uint8_t *p = l->first;
+    for (;;) {
+        const grc_hdr *h = (const grc_hdr *)p; const void *a = h + 1;
+        if ((h->op >= GRC_VIEWPORT_SCISSOR && h->op <= GRC_POOL) || h->op == GRC_LINE_WIDTH || h->op == GRC_CLEAR_DS) g_dirty = 1;
+        switch (h->op) {
+        case GRC_END: return;
+        case GRC_NEXT: { const uint8_t *nx; memcpy(&nx, a, 8); p = nx; continue; }
+        case GRC_CALL: call(((const grc_call *)a)->list, depth, into, state_only); break;
+        case GRC_RT: { const grc_rt *r = a; if (!state_only) set_rt_views(r->n, r->color, r->depth); break; }
+        case GRC_VIEWPORT_SCISSOR: apply_vps(((const grc_obj *)a)->obj); break;
+        case GRC_VIEWPORTS: { const grc_viewports *v = a; for (int i = 0; i < v->n && v->first + i < 16; i++) { memcpy(S.vp[v->first + i], v->v[i], 16); memcpy(S.dr[v->first + i], v->v[i] + 4, 8); }
+            if (v->first + v->n > S.nvp) S.nvp = v->first + v->n; break; }
+        case GRC_SCISSORS: { const grc_scissors *s = a; for (int i = 0; i < s->n && s->first + i < 16; i++) memcpy(S.sc[s->first + i], s->r[i], 16);
+            if (s->first + s->n > S.nsc) S.nsc = s->first + s->n; break; }
+        case GRC_RASTER: apply_raster(((const grc_obj *)a)->obj); break;
+        case GRC_BLEND: apply_blend(((const grc_obj *)a)->obj); break;
+        case GRC_DEPTH_STENCIL: apply_ds(((const grc_obj *)a)->obj); break;
+        case GRC_VERTEX_STATE: apply_vertex(((const grc_obj *)a)->obj); break;
+        case GRC_SHADER: { const grc_shader *s = a; for (int st = 0; st < 6; st++) if (s->stages >> st & 1) S.bst[st] = s->shader; break; }
+        case GRC_VERTEX_BUFFER: { const grc_vbuf *v = a; if (v->slot >= 0 && v->slot < 16) { B.vbuf[v->slot] = v->addr; B.vbuf_size[v->slot] = v->size; } break; }
+        case GRC_CONSTANT_BUFFER: { const grc_buf *b = a; if (b->stage >= 0 && b->stage < 6 && b->slot >= 0 && b->slot < 16) B.ubo[b->stage][b->slot] = (gr_buf){ b->addr, b->size }; break; }
+        case GRC_STORAGE_BUFFER: { const grc_buf *b = a; if (b->stage >= 0 && b->stage < 6 && b->slot >= 0 && b->slot < 16) B.ssbo[b->stage][b->slot] = (gr_buf){ b->addr, b->size }; break; }
+        case GRC_TEXTURE: { const grc_tex *t = a; if (t->stage >= 0 && t->stage < 6 && t->slot >= 0 && t->slot < 128) B.tex[t->stage][t->slot] = t->handle; break; }
+        case GRC_IMAGE: { const grc_tex *t = a; if (t->stage >= 0 && t->stage < 6 && t->slot >= 0 && t->slot < 32) B.img[t->stage][t->slot] = t->handle; break; }
+        case GRC_POOL: { const uint8_t *pl = ((const grc_pool *)a)->pool; const void *np = *(void *const *)(pl + 0x10);   // (+1 kind: 1 texture, 2 sampler)
+            if (pl[1] == 1) B.tex_pool = np; else if (pl[1] == 2) B.samp_pool = np; break; }
+        case GRC_LINE_WIDTH: S.line_width = ((const grc_line_width *)a)->w; break;
+        case GRC_DRAW: if (!state_only) { const grc_draw *d = a; p_draw dw = { d->prim, d->first, d->count, d->instances, d->base_instance, 0, 0, 0, 0 }; draw_in(into, &dw, NULL); } break;
+        case GRC_DRAW_INDEXED: if (!state_only) { const grc_draw_indexed *d = a;
+            p_draw_idx di = { d->prim, d->itype, d->count, d->base_vertex, d->base_instance, d->instances, d->ib, 0, 0, 0, 0 }; draw_in(into, NULL, &di); } break;
+        case GRC_DISPATCH: if (!state_only && !into) { const grc_dispatch *d = a; outside(); p_dispatch pd = { d->x, d->y, d->z, 0, 0 }; gr_vk_dispatch(&S, &B, &pd); } break;
+        case GRC_FLUSH: case GRC_INVALIDATE: if (!state_only && !into) {   // (a barrier ends the open pass, so what follows sees its writes, as the native renderer does; outside a pass, a barrier)
+            uint32_t bits = barrier_bits(h->op, ((const grc_bits *)a)->bits);
+            if (bits) { if (P.open) pass_end(); else gr_vk_barrier(bits); } } break;
+        case GRC_CLEAR_DS: if (!state_only && !into) { const grc_clear_ds *c = a;   // as the NVN backend: depth-only targets, a full scissor, then the clear (as the pass's load)
+            set_rt_views(0, NULL, c->view); S.sc[0][0] = S.sc[0][1] = 0; S.sc[0][2] = S.sc[0][3] = 0x7fffffff; S.nsc = S.nsc < 1 ? 1 : S.nsc;
+            p_clear_ds cd = { c->depth, (c->mode & 1) != 0, c->stencil, (c->mode & 2) ? 0xff : 0 }; pass_begin(&cd); } break;
+        case GRC_COPY_BUFFER: if (!state_only && !into) { const grc_copy_buffer *c = a; outside(); gr_vk_copy_buffer(c->dst, c->src, c->size); } break;
+        case GRC_TIMESTAMP: if (!state_only && !into) { outside(); gr_vk_timestamp(((const grc_timestamp *)a)->addr); } break;
+        case GRC_CLEAR_COLOR: if (!state_only && !into) clear_color(a); break;
+        case GRC_CLEAR_BOUND: case GRC_CLEAR_BOUND_DS: if (!state_only && !into) clear_bound(h->op == GRC_CLEAR_BOUND ? a : NULL, h->op == GRC_CLEAR_BOUND_DS ? a : NULL); break;
+        case GRC_PROGRAM: case GRC_TF_BIND: case GRC_TF_STATE: case GRC_RAST_DISCARD: {   // (NVN's records of the same layouts: the same state)
+            op_hdr oh = { h->op == GRC_PROGRAM ? OP_BIND_PROGRAM : h->op == GRC_TF_BIND ? OP_TF_BIND : h->op == GRC_TF_STATE ? OP_TF_STATE : OP_RAST_DISCARD, (uint32_t)(sizeof(op_hdr) + h->size - sizeof *h) };
+            nvn_op(&oh, a, depth, into, state_only); break; }
+        case GRC_BUFFER_TO_IMAGE: case GRC_IMAGE_TO_BUFFER: if (!state_only && !into) { outside(); copy_buffer_image(a, h->op == GRC_IMAGE_TO_BUFFER); } break;
+        case GRC_RESOLVE: if (!state_only && !into) { outside(); resolve(a); } break;
+        case GRC_NVN: { op_hdr oh; memcpy(&oh, a, sizeof oh); nvn_op(&oh, (const uint8_t *)a + sizeof oh, depth, into, state_only); break; }
+        case GRC_COPY_IMAGE: if (!state_only && !into) { outside(); copy_image(a); } break;
+        case GRC_BLIT: if (!state_only && !into) { outside(); blit(a); } break;
+        default: break;
+        }
+        p += h->size;
+    }
+}
+
+// Submissions come from more than one game thread (the renderer's, and others: a load submits from its own), and the executor's state, passes, cache and the
+//   native renderer's submission are one each: one submission at a time, as hle_nvn.c's sub_run (g_sub_mu)
+static pthread_mutex_t g_submit_mu = PTHREAD_MUTEX_INITIALIZER;
+// A game memory pool going (hle_nvn.c nvnMemoryPoolFinalize): its Vulkan buffer is destroyed (nr_pool_del), so not while gr records on another thread, and every kept
+//   secondary may hold it (a load frees pools, and makes new ones at the same addresses): the cache empties at the next submission (S25+ 11-30: crashes in the
+//   driver's vkCmdExecuteCommands and vkCmdDrawIndexed during the first field load)
+static uint64_t g_pool_gen;
+// Descriptor IDs whose content changed (hle_nvn.c reg_note), the last 1024: a kept secondary that bound one of them goes at the next submission, the others stay.
+//   Emptying the whole cache at every change re-recorded everything ~70 times in 300 field frames while textures streamed (S25+ 11-30: 430 ms frames)
+static struct { int kind, id; } g_chg[1024]; static _Atomic uint64_t g_nchg; static pthread_mutex_t g_chg_mu = PTHREAD_MUTEX_INITIALIZER;
+void gr_note_reg_change(int kind, int id);
+void gr_note_reg_change(int kind, int id) { pthread_mutex_lock(&g_chg_mu); uint64_t n = atomic_load(&g_nchg); g_chg[n & 1023].kind = kind; g_chg[n & 1023].id = id; atomic_store(&g_nchg, n + 1); pthread_mutex_unlock(&g_chg_mu); }
+static uint64_t g_chg_dropped;
+static void cache_drop_changed(void) {   // (under g_submit_mu)
+    static uint64_t seen; uint64_t n = atomic_load(&g_nchg); if (n == seen) return;
+    pthread_mutex_lock(&g_chg_mu);
+    int all = n - seen > 1024 || !gr_vk_cb_uses;
+    for (int i = 0; i < CH; i++) { cache_ent **pp = &g_cache[i];
+        while (*pp) { cache_ent *d = *pp; int hit = all;
+            for (uint64_t k = seen; !hit && k < n; k++) hit = gr_vk_cb_uses(d->cb, g_chg[k & 1023].kind, g_chg[k & 1023].id);
+            if (hit) { *pp = d->next; gr_vk_secondary_free(d->cb); free(d); g_ncache--; g_chg_dropped++; } else pp = &d->next; } }
+    pthread_mutex_unlock(&g_chg_mu);
+    if (all) g_cache_drops++;
+    seen = n;
+}
+void gr_pool_del_begin(void);
+void gr_pool_del_begin(void) { pthread_mutex_lock(&g_submit_mu); g_pool_gen++; }
+void gr_pool_del_end(void);
+void gr_pool_del_end(void) { pthread_mutex_unlock(&g_submit_mu); }
+static void submit_locked(const gr_list *l, const uint8_t *nvn);
+void gr_exec_submit(const gr_list *l) {
+    if (!gr_vk_frame_begin || !gr_vk_draw) { static int once; if (!once++) LOG("[RED] DM_GR=2: no Vulkan side yet (gr_vk.c / nr_gr.h): the frame's list of %u commands, %u draws, is dropped", l->ncmd, l->ndraw); return; }
+    { static int nx = -1; if (nx < 0) nx = getenv("DM_GR_NOEXEC") != NULL; if (nx) return; }   // (diagnosis: recorded through gr, never run: does a problem come from the recording or the execution?)
+    struct timespec t0, t1, t2; clock_gettime(CLOCK_MONOTONIC, &t0);
+    pthread_mutex_lock(&g_submit_mu);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    { static int tids[8], nt; int me = (int)gettid(), seen = 0; for (int i = 0; i < nt; i++) seen |= tids[i] == me;   // (each thread that submits, once: is the frame's work submitted from more than one?)
+      if (!seen && nt < 8) { tids[nt++] = me; LOG("[gr] submissions from thread %d (%d so far)", me, nt); } }
+    uint64_t d0 = g_draws, b0 = g_misses, p0 = g_passes;
+    submit_locked(l, NULL);
+    clock_gettime(CLOCK_MONOTONIC, &t2);
+    {   // (where a frame's time goes in gr: recording and running the lists, and waiting for another thread's submission; each 300 submissions)
+        static uint64_t ns_run, ns_wait, nd, nb, np, ns_max; static int n;
+        uint64_t run = (uint64_t)(t2.tv_sec - t1.tv_sec) * 1000000000ull + (uint64_t)(t2.tv_nsec - t1.tv_nsec), wait = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ull + (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+        ns_run += run; ns_wait += wait; nd += g_draws - d0; nb += g_misses - b0; np += g_passes - p0; if (run > ns_max) ns_max = run;
+        if (++n == 60) { LOG("[gr] last 60 submissions: %.2f ms each in gr (longest %.1f), %.2f ms waiting for another's, %llu draws, %llu passes and %llu secondaries made each",
+                              ns_run / 60e6, ns_max / 1e6, ns_wait / 60e6, (unsigned long long)(nd / 60), (unsigned long long)(np / 60), (unsigned long long)(nb / 60));
+            n = 0; ns_run = ns_wait = nd = nb = np = ns_max = 0; }
+    }
+    pthread_mutex_unlock(&g_submit_mu);
+}
+static void submit_locked(const gr_list *l, const uint8_t *nvn) {   // (a gr list, or an NVN command list: SiGfx's own, submitted through an nn::gfx object)
+    static int init; if (!init++) state_reset();
+    gr_vk_frame_begin();
+    {   // a descriptor ID now holds something else (hle_nvn.c reg_note): the kept secondaries that bound it go (cache_drop_changed); a pool gone: all go
+      static uint64_t pseen; int pool_went = g_pool_gen != pseen; pseen = g_pool_gen;   // (a pool went: as a descriptor change)
+      cache_drop_changed();
+      if (pool_went) { for (int i = 0; i < CH; i++) { cache_ent *e = g_cache[i]; while (e) { cache_ent *nx = e->next; gr_vk_secondary_free(e->cb); free(e); e = nx; } g_cache[i] = NULL; } g_ncache = 0; g_cache_drops++; } }
+    if (!(++g_sub_no & 31) || g_ncache > CACHE_MAX) cache_evict();
+    g_built_sub = 0;
+    P.open = 0; P.sec = NULL; P.sec_draws = 0;
+    if (l) walk(l, 0, NULL, 0); else walk_nvn(nvn, 0, NULL, 0);
+    pass_end();
+    gr_vk_frame_end();
+    for (int i = 0; i < g_ntransient; i++) gr_vk_secondary_free(g_transient[i]);
+    g_ntransient = 0;
+    static uint64_t frames; if (++frames % 300 == 0) LOG("[gr] frame %llu: %llu draws, nested lists: %llu cached hits, %llu built, %llu walked inline; cache emptied %llu times, %llu dropped for a changed descriptor ID (totals); %d kept now",
+        (unsigned long long)frames, (unsigned long long)g_draws, (unsigned long long)g_hits, (unsigned long long)g_misses, (unsigned long long)g_inline_calls, (unsigned long long)g_cache_drops, (unsigned long long)g_chg_dropped, g_ncache);
+}
+
+// ---------- NVN command lists as a submission (the PC golden player, golden_play_gr: a recording's NVN lists run through gr's executor and gr_vk, to check
+//   both against the native renderer's own pictures on the same frames) ----------
+void gr_exec_nvn_begin(void);
+void gr_exec_nvn_begin(void) {
+    static int init; if (!init++) state_reset();
+    gr_vk_frame_begin(); P.open = 0; P.sec = NULL; P.sec_draws = 0; g_dirty = 1;
+}
+void gr_exec_nvn(const uint8_t *handle);
+void gr_exec_nvn(const uint8_t *handle) { if (handle) walk_nvn(handle, 0, NULL, 0); }
+void gr_exec_nvn_end(void);
+void gr_exec_nvn_end(void) {
+    pass_end(); gr_vk_frame_end();
+    for (int i = 0; i < g_ntransient; i++) gr_vk_secondary_free(g_transient[i]);
+    g_ntransient = 0;
+    if (getenv("DM_GR_STATS")) LOG("[gr] submission: %llu draws, nested lists: %llu kept secondaries run, %llu made, %llu walked inline",
+        (unsigned long long)g_draws, (unsigned long long)g_hits, (unsigned long long)g_misses, (unsigned long long)g_inline_calls);
+}
+void gr_exec_submit_nvn(const uint8_t *handle) {
+    if (!gr_vk_frame_begin || !gr_vk_draw || !handle) return;
+    pthread_mutex_lock(&g_submit_mu); submit_locked(NULL, handle); pthread_mutex_unlock(&g_submit_mu);
+}
+// the draws gr made so far (hle_nvn.c's load detector counts them with the renderer's: a frame of the game renderer is not a loading screen)
+uint64_t gr_draws_total(void);
+uint64_t gr_draws_total(void) { return g_draws; }
