@@ -332,7 +332,7 @@ void grl_blit(void *o, const void *dst, const int32_t *dreg, const void *src, co
 //   and gr can keep its secondary. Its functions then move from NVN records to gr's own commands one by one (gr_api_arc.c), as Sword / Shield's did.
 static int nvn_mode(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GR"); const char *sg = getenv("DM_GR_SIGFX");   // (Sword / Shield: SiGfx's own NVN command buffers too; DM_GR_SIGFX=0 leaves them to the old engine)
         v = e && atoi(e) == 2 && (g_gr_game >= 3 || (g_gr_game >= 1 && !(sg && !strcmp(sg, "0"))));
-        if (v) LOG("[gr] %s: its NVN command buffers record into gr lists", g_gr_game == 3 ? "Legends: Arceus" : g_gr_game == 4 ? "Scarlet / Violet" : "Sword / Shield (SiGfx)"); } return v; }
+        if (v) LOG("[gr] %s: its NVN command buffers record into gr lists", g_gr_game == 3 ? "Legends: Arceus" : g_gr_game == 4 ? "Scarlet / Violet" : g_gr_game == 5 ? "Legends: Z-A" : "Sword / Shield (SiGfx)"); } return v; }
 enum { CBN = 1 << 15 };
 static pthread_mutex_t g_cbmu = PTHREAD_MUTEX_INITIALIZER;
 static const void *g_cbk[CBN]; static gr_list *g_cbl[CBN];
