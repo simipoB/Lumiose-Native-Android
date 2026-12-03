@@ -59,7 +59,7 @@ fi
 
 step "2/8 the engine (libnxnative.so)"
 make -C "$A" -f Makefile.host GAME=$GAME NDK="$NDK" API=$API -j"$(nproc)" lib | tail -1
-cp "$A/out/host-$GAME-vulkan/lib/libnxnative.so" "$LIBS/"
+cp "$A/out/host-$GAME-vulkan/lib/libnxnative.so" "$A/out/host-$GAME-vulkan/lib/libdmprobe.so" "$LIBS/"   # (libdmprobe.so: the driver check; build_apk.py --official requires it)
 
 step "3/8 the shader translator (.NET NativeAOT for Android)"
 rm -f "$LIBS/libnx_extract.so"   # (the NSP / XCI unpacker: no longer in the app, setup takes extracted ExeFS / RomFS folders)
