@@ -1,4 +1,4 @@
-Galar Native (formerly PKShield Android)
+Lumiose Native (Pokémon Legends: Z-A), built on Galar Native (formerly PKShield Android)
 Copyright (c) 2026 jhaizhou (d2r-mobile, nxnative)
 Copyright (c) 2026 the Galar Native (formerly PKShield Android) contributors
 
@@ -7,7 +7,8 @@ published by the Free Software Foundation, either version 3 of the License, or (
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details. Its full text is in
-LICENSE; the source code of every release is at https://github.com/simipoB/Galar-Native-Android.
+LICENSE; the source code of every release is at https://github.com/simipoB/Lumiose-Native-Android
+(Galar Native's at https://github.com/simipoB/Galar-Native-Android).
 
 The app as a whole is licensed under GPL-3.0-or-later since it carries GPL-3.0 code (Lossless Scaling frame generation, after
 Eden's implementation). The code that came from d2r-mobile / nxnative, and Galar Native's code from before that change, were
@@ -15,3 +16,7 @@ released under the MIT License; that notice (LICENSE-MIT) stays with them and st
 Third-party code under dm/third_party keeps its own license.
 
 Lossless Scaling is not included: frame generation uses the Lossless.dll the player supplies from their own copy.
+
+Lumiose Native's Legends: Z-A support follows two MIT-licensed projects: seedds/nxnative's profile of this game
+(https://github.com/seedds/nxnative) and Hexveil404's ZA Recomp (https://github.com/simipoB/PokeZ-ARecomp). Both are under the
+MIT License (the terms in LICENSE-MIT), with their authors' copyright on the parts taken from them.

@@ -1,5 +1,5 @@
 name: Bug report
-description: Something doesn't work in Galar Native (Pokémon Sword / Shield)
+description: Something doesn't work in Lumiose Native (Pokémon Legends: Z-A)
 labels: ["bug"]
 body:
   - type: markdown
@@ -32,9 +32,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Galar Native version
+      label: Lumiose Native version
       description: The first line of the log says "app version code ...".
-      placeholder: e.g. 0.81
+      placeholder: e.g. 0.4
     validations:
       required: true
   - type: dropdown
@@ -42,8 +42,7 @@ body:
     attributes:
       label: Game
       options:
-        - Pokémon Shield
-        - Pokémon Sword
+        - Pokémon Legends: Z-A 2.0.2
     validations:
       required: true
   - type: dropdown
@@ -64,7 +63,7 @@ body:
       description: |
         **The file is not added for you: attach it yourself** (tap "Paste, drop, or click to add files" under this box). An issue without it usually can't be fixed.
         Easiest: ☰ → Bug reports → **Make a debug report** (also offered after a crash), and attach the `...-debug-report.zip` from Download. It holds both logs, Android's crash record and your phone's GPU and driver details.
-        Otherwise attach `PokemonShield-log-previous.txt` (or the Sword one) **from the run where the problem happened**, and `PokemonShield-log.txt` too: from v0.96 they are in `Documents/Galar Native/Logs` (older versions: Download).
+        Otherwise attach `PokemonLegendsZA-log-previous.txt` **from the run where the problem happened**, and `PokemonLegendsZA-log.txt` too, from `Documents/Lumiose Native/Logs`.
         For a picture problem, ☰ → Bug reports → **Capture a frame** where it shows, and attach the `...-frame-capture.zip` from Download.
       placeholder: Drag the files here
     validations:
