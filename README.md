@@ -52,6 +52,14 @@ Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTI
 
 Open an [issue](https://github.com/simipoB/Lumiose-Native-Android/issues/new/choose) with your phone model, GPU, app version and a debug report (☰ → Bug reports → Make a debug report). **Never attach game files, keys or firmware.**
 
+## Support the project
+
+Lumiose Native is free, and it will stay free. If you enjoy it and want to say thanks, you can buy me a coffee:
+
+<a href="https://buymeacoffee.com/simipob"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="45"></a>
+
+It's never required, and every version stays free either way. A bug report with a log helps just as much: see [Reporting problems](#reporting-problems).
+
 ## Building
 
 ```sh
