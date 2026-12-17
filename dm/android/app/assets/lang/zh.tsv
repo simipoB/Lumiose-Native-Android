@@ -823,3 +823,12 @@ Light: jagged, shimmering edges softened a little	轻度：锯齿和闪烁的边
 Off: edges as the game draws them	关闭：边缘保持游戏原样
 Strong	强
 Strong: the least shimmer on grass, fences and hair; the picture is softer	强：草地、栅栏和头发的闪烁最少；画面更柔和
+Off: the screen only turns the camera; use the buttons (a battle's moves take no taps either)	关闭：屏幕仅用于转动视角；请使用按键（战斗中的招式也无法点按）
+On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles and on a battle's moves	开启：点按 = A，上滑 = 投掷，左 / 右 = L / R，下 = X，点按物品气泡和战斗中的招式
+Menu taps	菜单点按
+Moves only	仅招式
+Moves only: in a battle a tap picks a move; other menus take no taps	仅招式：对战中点按即可选择招式；其他菜单不接受点按
+A elsewhere	其他为A
+A elsewhere: a tap on any other menu presses A (as in 1.1.14)	其他为A：点按其他任何菜单都会按下A（与1.1.14相同）
+Every menu	所有菜单
+Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	所有菜单：在任何菜单中点按都会选择手指下的项目（可能选错）

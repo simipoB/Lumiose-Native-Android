@@ -744,3 +744,12 @@ Light: jagged, shimmering edges softened a little	약하게: 들쭉날쭉하고 
 Off: edges as the game draws them	꺼짐: 게임이 그리는 그대로의 가장자리
 Strong	강하게
 Strong: the least shimmer on grass, fences and hair; the picture is softer	강하게: 풀, 울타리, 머리카락의 일렁임이 가장 적어요. 화면은 더 부드러워져요
+Off: the screen only turns the camera; use the buttons (a battle's moves take no taps either)	꺼짐: 화면은 카메라만 돌려요. 버튼을 사용하세요 (배틀 기술도 탭할 수 없어요)
+On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles and on a battle's moves	켜짐: 탭 = A, 위로 스와이프 = 던지기, 왼쪽 / 오른쪽 = L / R, 아래 = X, 아이템 말풍선과 배틀 기술 탭
+Menu taps	메뉴 탭
+Moves only	기술만
+Moves only: in a battle a tap picks a move; other menus take no taps	기술만: 배틀에서 탭하면 기술을 골라요. 다른 메뉴는 탭을 받지 않아요
+A elsewhere	다른 곳은 A
+A elsewhere: a tap on any other menu presses A (as in 1.1.14)	다른 곳은 A: 다른 메뉴를 탭하면 A를 눌러요 (1.1.14와 같아요)
+Every menu	모든 메뉴
+Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	모든 메뉴: 어떤 메뉴에서든 손가락 아래 항목을 골라요 (다른 항목을 고를 수 있어요)

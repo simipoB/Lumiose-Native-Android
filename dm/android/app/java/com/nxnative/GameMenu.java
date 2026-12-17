@@ -553,8 +553,13 @@ public final class GameMenu {
         slider(a, t(a, "Button size"), "DM_TOUCH_SIZE", 80, 130, 100, v -> v + " %");
         // the world's touch gestures (touch_ui.c field_gest, Arceus-Native-Android#5): the games with touch menus only
         if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_GESTURES", t(a, "Touch gestures"), new String[][] {
-            { "", t(a, "On"), t(a, "On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles") },
-            { "off", t(a, "Off"), t(a, "Off: the screen only turns the camera; use the buttons (menus still take taps)") } });   // (touch_ui.c size_k: every control, the moved ones too)
+            { "", t(a, "On"), t(a, "On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles and on a battle's moves") },
+            { "off", t(a, "Off"), t(a, "Off: the screen only turns the camera; use the buttons (a battle's moves take no taps either)") } });   // (touch_ui.c size_k: every control, the moved ones too)
+        // which of the game's menus take taps (touch_menu.c tmode): a battle's moves by default; taps on the other menus picked the wrong items
+        if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_MENU", t(a, "Menu taps"), new String[][] {
+            { "", t(a, "Moves only"), t(a, "Moves only: in a battle a tap picks a move; other menus take no taps") },
+            { "a", t(a, "A elsewhere"), t(a, "A elsewhere: a tap on any other menu presses A (as in 1.1.14)") },
+            { "all", t(a, "Every menu"), t(a, "Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)") } });
         // Legends: Arceus's own moves on the controls (touch_ui.c edge_run / ride_swipe): the buttons from the game's own help text and HUD guide table
         if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_EDGE_RUN", t(a, "Edge-run"), new String[][] {
             { "", t(a, "On"), t(a, "On: push the stick past its ring to dash") },

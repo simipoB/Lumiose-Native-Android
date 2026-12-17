@@ -825,3 +825,12 @@ Light: jagged, shimmering edges softened a little	弱：ギザギザしてちら
 Off: edges as the game draws them	オフ：ゲームが描くままの輪郭
 Strong	強
 Strong: the least shimmer on grass, fences and hair; the picture is softer	強：草、柵、髪のちらつきが最も少なくなります。画面はやわらかくなります
+Off: the screen only turns the camera; use the buttons (a battle's moves take no taps either)	オフ：画面ではカメラを回すだけです。ボタンを使ってください（バトルのわざもタップできません）
+On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles and on a battle's moves	オン：タップ = A、上にスワイプ = 投げる、左／右 = L / R、下 = X、アイテムの吹き出しとバトルのわざはタップ
+Menu taps	メニューのタップ
+Moves only	わざのみ
+Moves only: in a battle a tap picks a move; other menus take no taps	わざのみ：バトル中、タップでわざを選びます。ほかのメニューはタップを受け付けません
+A elsewhere	ほかはA
+A elsewhere: a tap on any other menu presses A (as in 1.1.14)	ほかはA：ほかのメニューをタップするとAを押します（1.1.14と同じ）
+Every menu	すべてのメニュー
+Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	すべてのメニュー：どのメニューでも指の下の項目を選びます（違う項目を選ぶことがあります）

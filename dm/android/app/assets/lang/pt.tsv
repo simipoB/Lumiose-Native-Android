@@ -825,3 +825,12 @@ Light: jagged, shimmering edges softened a little	Leve: bordas serrilhadas e tre
 Off: edges as the game draws them	Desativado: as bordas como o jogo as desenha
 Strong	Forte
 Strong: the least shimmer on grass, fences and hair; the picture is softer	Forte: o mínimo de tremulação em grama, cercas e cabelo; a imagem fica mais suave
+Off: the screen only turns the camera; use the buttons (a battle's moves take no taps either)	Desativado: a tela só gira a câmera; use os botões (os golpes da batalha também não aceitam toques)
+On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles and on a battle's moves	Ativado: toque = A, deslizar para cima = lançar, esquerda / direita = L / R, para baixo = X, toques nas bolhas de itens e nos golpes da batalha
+Menu taps	Toques nos menus
+Moves only	Só golpes
+Moves only: in a battle a tap picks a move; other menus take no taps	Só golpes: numa batalha, um toque escolhe um golpe; os outros menus não aceitam toques
+A elsewhere	A no resto
+A elsewhere: a tap on any other menu presses A (as in 1.1.14)	A no resto: um toque em qualquer outro menu pressiona A (como na 1.1.14)
+Every menu	Todos os menus
+Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	Todos os menus: um toque escolhe o que está sob o dedo em qualquer menu (pode escolher a opção errada)

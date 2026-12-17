@@ -533,7 +533,19 @@ static uint64_t map_button(float x, float y) {
 }
 // steers the cursor into the target with D-pad presses (re-reading where it went after each one), then presses A
 static void drive_walk(float tx, float ty); static void cursors_pick(void);
+// Legends: Arceus, a battle's moves only (12-16): a tap picks one of the four moves; the battle's own menus (the command, Pokémon, Satchel), the field's menus
+//   and the map take no taps (walking a cursor through bigger menus broke the touch controls; four moves cannot go far wrong). DM_TOUCH_MENU_ALL=1: every menu
+// Menu taps (DM_TOUCH_MENU, Controls → Touch controls; Arceus, changed live from the in-game menu): "" = a battle's moves only, every other menu takes no taps or
+//   screen gestures (touch_ui.c touch_menu_blocked: the battle's Fight / Run menu, the Satchel); "a" = the moves, and a tap on any other menu is A (as in 1.1.14);
+//   "all" = every menu's items (also the older DM_TOUCH_MENU_ALL=1)
+static _Atomic int g_tmode = -1;   // 0 moves only, 1 moves and A elsewhere, 2 every menu
+static int tmode_of(const char *v) { return v && !strcmp(v, "all") ? 2 : v && !strcmp(v, "a") ? 1 : 0; }
+static int tmode(void) { int m = atomic_load(&g_tmode); if (m < 0) { const char *e = getenv("DM_TOUCH_MENU_ALL"); m = e && atoi(e) == 1 ? 2 : tmode_of(getenv("DM_TOUCH_MENU")); atomic_store(&g_tmode, m); } return m; }
+static int arc_battle_only(void) { return tmode() != 2; }
+static _Atomic int g_blocked;   // a menu other than a battle's moves shows (watch_main)
+static int battle_showing(void); static void arc_move_walk(float tx, float ty);
 static void drive(float tx, float ty) {
+    if (!g_setcur && arc_battle_only()) { arc_move_walk(tx, ty); return; }
     if (g_setcur) { scan(0); list_tap(tx, ty); return; }   // (Sword / Shield: battles only, the focused list selects the tapped item itself; no cursor walk, no B)
     if (g_moved) {   // (Arceus: an item of a uikit list selected at once from the drawn panes; else the list / pop-up objects from a scan of the kept mappings and
                      //   the panes from the draw feed: the ~8,000 drawn, not the ~38,000 in memory, which the jump read one by one several times: 3-4 s a tap, 12-08)
@@ -639,6 +651,46 @@ static void back_update(int menu) {
     g_back_ok = ok; if (ok) { g_back[0] = x0; g_back[1] = y0; g_back[2] = x1; g_back[3] = y1; }
     pthread_mutex_unlock(&g_bmu);
 }
+// Legends: Arceus's four moves in a battle: L_waza_btn_00 to 03, the slanted list on the right (seen on an S25+, 12-16)
+static int arc_battle_name(const char *n) { return !strncmp(n, "L_waza_btn_", 11); }
+// The showing move rows (Arceus, moves only), for touch_ui.c: a touch on one is a tap on the move, not the right stick drawn over the lower rows (S25+, 12-16:
+//   Judgment's tap went to the stick). Each row's x range and centre height, layout space (y up); none outside a battle's moves
+static int g_nmv; static float g_mv[4][3];
+static void moves_update(int menu) {   // (g_scan_mu held)
+    float r[4][3]; int n = 0; pane_t p;
+    if (menu && !g_setcur && arc_battle_only())
+        for (int i = 0; i < g_nitems && n < 4; i++) if (pane_get(g_items[i], &p) && p.vis && arc_battle_name(p.name)) { r[n][0] = p.x0; r[n][1] = p.x1; r[n][2] = (p.y0 + p.y1) / 2; n++; }
+    pthread_mutex_lock(&g_bmu); g_nmv = n; if (n) memcpy(g_mv, r, n * sizeof r[0]); pthread_mutex_unlock(&g_bmu);
+}
+static int battle_showing(void) {   // (g_scan_mu held: the L_* panes the last pick kept)
+    pane_t p;
+    for (int i = 0; i < g_nitems; i++) if (pane_get(g_items[i], &p) && p.vis && p.x1 > -960 && p.x0 < 960 && p.y1 > -540 && p.y0 < 540 && arc_battle_name(p.name)) return 1;
+    return 0;
+}
+// a tap on a battle's moves (Arceus, moves only; g_scan_mu held). The move panes' bounds are ~384 units tall and overlap (all four hold one point), and an enemy
+//   pane (L_enemy_00) lies over them, so not drive_walk's smallest pane: the row whose centre is nearest the tap (rows ~70 apart). The cursor is the arrow beside
+//   the moves (P_cursor_00), not the smallest one (P_target_cursor_00 marks the enemy); Up / Down only, then A (S25+, 12-16)
+static void arc_move_walk(float tx, float ty) {
+    atomic_store(&g_feed_now, 1); atomic_store(&g_feed_keep, 1); scan(0); cursors_pick();
+    pane_t p, t; float bd = 1e30f, lo = 1e30f, hi = -1e30f; int ok = 0;
+    for (int i = 0; i < g_nitems; i++) if (pane_get(g_items[i], &p) && p.vis && arc_battle_name(p.name)) { float my = (p.y0 + p.y1) / 2; if (my < lo) lo = my; if (my > hi) hi = my;
+        if (tx >= p.x0 && tx <= p.x1 && fabsf(my - ty) < bd) { bd = fabsf(my - ty); t = p; ok = 1; } }
+    if (!ok || bd > 45) { fprintf(stderr, "[touch-menu] tap (%.0f, %.0f): not on a move, ignored (Menu taps: moves only)\n", tx, ty); goto done; }
+    float my = (t.y0 + t.y1) / 2, cx = 0, cy = 0, ba = 1e30f; uintptr_t c = 0; lo -= 45; hi += 45;
+    for (int i = 0; i < g_ncur; i++) { float x, y, ar; if (!cursor_ok(g_cur[i], &x, &y, &ar) || !pane_get(g_cur[i], &p) || !strncmp(p.name, "P_target", 8)) continue;
+        if (x < t.x0 - 200 || x > t.x1 || y < lo || y > hi || ar >= ba) continue;
+        ba = ar; c = g_cur[i]; cx = x; cy = y; }
+    if (!c) { fprintf(stderr, "[touch-menu] tap (%.0f, %.0f) on move %s: no cursor beside the moves, ignored\n", tx, ty, t.name); diag(tx, ty); goto done; }
+    fprintf(stderr, "[touch-menu] tap (%.0f, %.0f) on move %s (row %.0f), cursor at (%.0f, %.0f)\n", tx, ty, t.name, my, cx, cy);
+    for (int s = 0; s < 6; s++) {
+        if (fabsf(cy - my) <= 35) { press(DM_BTN_A); fprintf(stderr, "[touch-menu] on %s after %d moves: A\n", t.name, s); goto done; }
+        press(my > cy ? DM_BTN_UP : DM_BTN_DOWN);
+        float ny = cy; for (int k = 0; k < 8; k++) { usleep(50000); pc_new(); float ax, ay; if (!cursor_ok(c, &ax, &ay, NULL)) break; int same = fabsf(ay - ny) < 0.5f; ny = ay; if (same && k) break; }
+        if (fabsf(ny - cy) < 1) { fprintf(stderr, "[touch-menu] the cursor beside the moves did not move\n"); break; }
+        cy = ny; }
+    fprintf(stderr, "[touch-menu] could not reach %s (cursor ended at (%.0f, %.0f))\n", t.name, cx, cy);
+done: atomic_store(&g_feed_keep, 0); atomic_store(&g_feed_now, 0);
+}
 static double g_hud_t; static _Atomic int g_cut;
 int touch_menu_cutscene(void) { return atomic_load(&g_cut) && atomic_load(&g_menu) == 0; }
 static void *watch_main(void *a) {
@@ -659,14 +711,25 @@ static void *watch_main(void *a) {
             else if (tsched_ok(&g_ts, now_s(), 0, 1, touch_full_s())) { scan(1); g_full_t = now_s(); tsched_done(&g_ts, g_full_t, g_nfound); cursors_pick(); g_scan_t = now_s(); } }
         int on = 0; pane_t p;
         char why[64] = "";
-        static char seen[512]; char now[512] = ""; size_t nl = 0;
+        static char seen[512]; char now[512] = "", nk[512] = ""; size_t nl = 0, kl = 0; static float spos[24][2]; static int sn = -1; float pos[24][2]; int pn = 0;
         for (int i = 0; i < g_ncur; i++) if (pane_get(g_cur[i], &p) && p.vis) { float ar = (p.x1 - p.x0) * (p.y1 - p.y0), mx = (p.x0 + p.x1) / 2, my = (p.y0 + p.y1) / 2;
             if (ar < 16 || ar >= 1920 * 1080 * 0.5f || mx < -960 || mx > 960 || my < -540 || my > 540) continue;   // on screen only (as cursor_at: hidden menus keep theirs off it)
             if (!on) { snprintf(why, sizeof why, "%s [%.0f %.0f %.0f %.0f]", p.name, p.x0, p.y0, p.x1, p.y1);
                 if (!atomic_load(&g_menu)) { char nm[25]; uintptr_t q = g_cur[i]; fprintf(stderr, "[touch-menu] its parents:");   // (for telling menus from HUD decoration)
                     for (int d = 0; d < 12 && rd(q + 0x18, &q, 8) == 8 && q && rd(q + 0xb0, nm, 24) == 24; d++) { nm[24] = 0; fprintf(stderr, " %s", nm); } fprintf(stderr, "\n"); } }
-            on = 1; if (nl < sizeof now - 40) nl += (size_t)snprintf(now + nl, sizeof now - nl, " %s(%.0f,%.0f)", p.name, mx, my); }
-        if (strcmp(now, seen)) { strcpy(seen, now); fprintf(stderr, "[touch-menu] cursors on screen:%s\n", now[0] ? now : " none");
+            on = 1; if (nl < sizeof now - 40) nl += (size_t)snprintf(now + nl, sizeof now - nl, " %s(%.0f,%.0f)", p.name, mx, my);
+            if (kl < sizeof nk - 30) kl += (size_t)snprintf(nk + kl, sizeof nk - kl, " %s", p.name);
+            if (pn < 24) { pos[pn][0] = mx; pos[pn][1] = my; pn++; } }
+        // a menu other than a battle's moves (Arceus, moves only): not open for touch. Its showing L_* panes logged once a screen, so a battle pane missing from arc_battle_name shows
+        int mon = on;
+        if (on && !g_setcur && arc_battle_only() && !battle_showing()) { mon = 0;
+            static char lastn[256]; char nm[256] = ""; size_t k = 0; int c = 0;
+            for (int i = 0; i < g_nitems && c < 12; i++) if (pane_get(g_items[i], &p) && p.vis && p.x1 > -960 && p.x0 < 960 && p.y1 > -540 && p.y0 < 540 && k < sizeof nm - 30) { k += (size_t)snprintf(nm + k, sizeof nm - k, " %s", p.name); c++; }
+            int wk = 0, ws = 0; for (int i = 0; i < g_nitems; i++) if (pane_get(g_items[i], &p) && arc_battle_name(p.name)) { wk++; ws += p.vis; }   // (a pick that missed the moves shows here)
+            if (strcmp(nm, lastn)) { strcpy(lastn, nm); fprintf(stderr, "[touch-menu] a menu, not the moves (%s; move panes kept %d, %d showing):%s\n", tmode() == 1 ? "a tap is A" : "no taps here", wk, ws, nm); } }
+        atomic_store(&g_blocked, on && !mon);
+        int moved = pn != sn; for (int i = 0; !moved && i < pn; i++) moved = fabsf(pos[i][0] - spos[i][0]) > 12 || fabsf(pos[i][1] - spos[i][1]) > 12;
+        if (strcmp(nk, seen) || moved) { strcpy(seen, nk); sn = pn; if (pn) memcpy(spos, pos, pn * sizeof pos[0]); fprintf(stderr, "[touch-menu] cursors on screen:%s\n", now[0] ? now : " none");
             static int nd; if (nd++ < 3) { fprintf(stderr, "[touch-menu] panes at the field HUD's item selector:\n"); diag(730, -357); } }
         if (getenv("DM_TOUCH_HUDDIAG")) { static double lt; if (now_s() - lt > 5) { lt = now_s(); int n = 0; fprintf(stderr, "[touch-menu] drawn:");   // (for telling the field from cutscenes)
             for (int i = 0; i < g_nitems && n < 80; i++) if (pane_get(g_items[i], &p) && p.vis) { float mx = (p.x0 + p.x1) / 2, my = (p.y0 + p.y1) / 2;
@@ -688,11 +751,11 @@ static void *watch_main(void *a) {
         if (getenv("DM_TOUCH_BARDIAG") && on) { static char last[1200]; char now[1200]; int n = 0; now[0] = 0;   // (the prompt bar, bottom right)
             for (int i = 0; i < g_nfound && n < 1150; i++) if (pane_get(g_found[i], &p) && p.vis && (p.y0 + p.y1) / 2 < -470 && (p.x0 + p.x1) / 2 > 300 && (p.x0 + p.x1) / 2 < 960) n += snprintf(now + n, sizeof now - n, " %s", p.name);
             if (strcmp(now, last)) { strcpy(last, now); fprintf(stderr, "[touch-menu] bar:%s\n", now); } }
-        back_update(on);
-        { int m = 0; for (int i = 0; i < g_nmapc && !m; i++) if (pane_get(g_mapc[i], &p) && p.vis && p.x1 > -960 && p.x0 < 960 && p.y1 > -540 && p.y0 < 540) m = 1;
+        back_update(mon); moves_update(mon);
+        { int m = 0; for (int i = 0; i < g_nmapc && !m && !(!g_setcur && arc_battle_only()); i++) if (pane_get(g_mapc[i], &p) && p.vis && p.x1 > -960 && p.x0 < 960 && p.y1 > -540 && p.y0 < 540) m = 1;
           if (m != atomic_load(&g_map)) { atomic_store(&g_map, m); fprintf(stderr, "[touch-menu] map %s\n", m ? "open: a drag pans, a pinch zooms, its buttons are tapped" : "closed"); } }
         pthread_mutex_unlock(&g_scan_mu);
-        if (on != atomic_load(&g_menu)) { atomic_store(&g_menu, on); fprintf(stderr, "[touch-menu] menu %s%s\n", on ?"open: touch controls kept faint, cursor " : "closed", why); } }
+        if (mon != atomic_load(&g_menu)) { atomic_store(&g_menu, mon); on = mon; fprintf(stderr, "[touch-menu] menu %s%s\n", on ?"open: touch controls kept faint, cursor " : "closed", why); } }
     return NULL;
 }
 void touch_menu_discover_start(void) {}   // (discovery is for the games without touch_menu)
@@ -825,6 +888,17 @@ int touch_menu_back_list(float w, float h, float r[4]) {
     r[0] = box[0] + (b[0] + 960) * sx; r[2] = box[0] + (b[2] + 960) * sx; r[1] = box[1] + (540 - b[3]) * sy; r[3] = box[1] + (540 - b[1]) * sy;   // (left, top, right, bottom)
     return 1;
 }
+// Menu taps changed in the in-game menu (touch_ui.c touch_ui_setting): NULL = the default (moves only)
+void touch_menu_mode(const char *v) { int m = tmode_of(v); if (m != tmode()) fprintf(stderr, "[touch-menu] menu taps: %s\n", m == 2 ? "every menu" : m == 1 ? "the moves, A elsewhere" : "the moves only"); atomic_store(&g_tmode, m); }
+// 1 while a menu other than a battle's moves shows and Menu taps is "moves only": touch_ui.c takes no taps, two-finger B or swipe gestures on the screen then
+int touch_menu_blocked(void) { return touch_gestures_on() && tmode() == 0 && atomic_load(&g_blocked); }
+// 1 when screen point (x, y) of a w x h window is on one of a battle's moves (Arceus, moves only): the row arc_move_walk would pick
+int touch_menu_on_move(float x, float y, float w, float h) {
+    int32_t box[4]; dm_picture_box((int32_t)w, (int32_t)h, 1920, 1080, box);
+    float lx = (x - box[0]) / box[2] * 1920 - 960, ly = 540 - (y - box[1]) / box[3] * 1080; int on = 0;
+    pthread_mutex_lock(&g_bmu); for (int i = 0; i < g_nmv && !on; i++) on = lx >= g_mv[i][0] && lx <= g_mv[i][1] && fabsf(ly - g_mv[i][2]) <= 45; pthread_mutex_unlock(&g_bmu);
+    return on;
+}
 #else
 // ---- Discovery (DM_TOUCH_DISCOVER=1, games without touch_menu yet: Sword / Shield, Scarlet / Violet): logs what menu layouts look like in this game's memory,
 // so touch_menu's per-game keys can be filled in. Nothing is assumed about the layout classes: an object counts as a candidate when its first word points into
@@ -891,4 +965,7 @@ void touch_menu_drag_rate(float r) { (void)r; }
 int touch_menu_cutscene(void) { return 0; }
 int touch_menu_map(void) { return 0; }
 int touch_menu_back_list(float w, float h, float r[4]) { (void)w; (void)h; (void)r; return 0; }
+int touch_menu_on_move(float x, float y, float w, float h) { (void)x; (void)y; (void)w; (void)h; return 0; }
+void touch_menu_mode(const char *v) { (void)v; }
+int touch_menu_blocked(void) { return 0; }
 #endif

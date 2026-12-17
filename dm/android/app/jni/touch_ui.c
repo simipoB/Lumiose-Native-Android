@@ -54,6 +54,9 @@ static int field_gest(void) { if (g_field_gest < 0) { const char *e = getenv("DM
 int touch_gestures_on(void) { return field_gest(); }   // (touch_menu.c: with gestures off the menu taps and their scans are off too, Arceus #135)
 static double g_touch_t; static double g_two_t, g_tap_mute;   // two-finger tap: when the second finger landed; single taps ignored until g_tap_mute
 int touch_menu_active(void);   // touch_menu.c: one of the game's menus shows
+int touch_menu_on_move(float x, float y, float w, float h);   // touch_menu.c: the point is on one of a battle's moves (Arceus)
+int touch_menu_blocked(void);   // touch_menu.c: a menu that takes no taps shows (Arceus, Menu taps: moves only): no tap, two-finger B or swipe gesture acts on it
+void touch_menu_mode(const char *v);   // touch_menu.c: Menu taps (DM_TOUCH_MENU)
 int touch_menu_map(void);   // touch_menu.c: the map is open (a drag pans it, a pinch zooms)
 int touch_menu_cutscene(void);   // touch_menu.c: no menu and no field HUD (cutscene, dialogue, loading): the controls go, a tap is A
 int touch_menu_back_list(float w, float h, float r[4]);   // touch_menu.c: the open list's rectangle on screen (left, top, right, bottom), 0 = none
@@ -231,11 +234,13 @@ static int menu_back(float x, float y) {
 static int target_at(float x, float y) {
     // a touch right on a button (its drawn size) is that button first: with the picture at 20:9 or filling the screen, the game's selector zone below lies under
     //   A and B (at 16:9 it sits left of them), and their taps went to the selector's gestures instead
-    if (GESTURES_ON && field_gest() && !touch_menu_active() && sel_part(x, y) >= 0) { for (int c = C_A; c < NCTL; c++) if (c != C_SEL && hit(c, x, y, 1.0f)) return c; return C_SEL; }   // on the game's selector: its own gestures (touch_ui_event); not over a menu, where its flick up (ZR) would switch the menu's tab
+    if (GESTURES_ON && field_gest() && !touch_menu_active() && !touch_menu_blocked() && sel_part(x, y) >= 0) { for (int c = C_A; c < NCTL; c++) if (c != C_SEL && hit(c, x, y, 1.0f)) return c; return C_SEL; }   // on the game's selector: its own gestures (touch_ui_event); not over a menu, where its flick up (ZR) would switch the menu's tab
     int menu = GESTURES_ON && touch_menu_active();   // a menu open: every control works as in the field (the ball aside); a touch off them taps the menu's items
-    if (hit(C_RSTICK, x, y, menu ? 1.0f : 1.3f)) return C_RSTICK;
+    // (on a battle's move, Arceus: the move, not a stick; the right stick lies over the lower moves. The buttons stay theirs: B over the upper moves is Back)
+    int mv = menu && touch_menu_on_move(x, y, g_w, g_h);
+    if (!mv && hit(C_RSTICK, x, y, menu ? 1.0f : 1.3f)) return C_RSTICK;
     for (int c = C_A; c < NCTL; c++) if (!(menu && (c == C_THROW || c == C_LOCK)) && hit(c, x, y, GESTURES_ON && c == C_BACK ? 2.5f : menu ? 1.0f : 1.3f)) return c;   // thumbs miss: touch areas 1.3 times the drawing (the touch-menu games' small back button 2.5; in menus the drawing, so items beside them stay tappable)
-    if (menu) return hit(C_STICK, x, y, 1.15f) ? C_STICK : C_CAM;   // a menu: the stick on its ring moves the game's cursor as on a Joy-Con; elsewhere items are tapped and lists dragged
+    if (menu) return !mv && hit(C_STICK, x, y, 1.15f) ? C_STICK : C_CAM;   // a menu: the stick on its ring moves the game's cursor as on a Joy-Con; elsewhere items are tapped and lists dragged
     if (float_on() ? x < g_w * 0.5f && y > g_h * 0.16f : x < g_w * 0.42f && y > g_h * 0.30f) return C_STICK;   // (floating: the whole left half below L / ZL)
     // the touch-menu games (GESTURES_ON, profile touch_menu: Legends: Arceus): everything else (the right side, and the top of the left side, where menus put items:
     //   English on the language screen) taps / turns the camera like the right side. The others (Sword / Shield) keep the top left dead, as before
@@ -561,13 +566,15 @@ void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32
         for (int i = 0; i < 10; i++) if (g_ptr[i].id == id && !g_ptr[i].pm && (g_ptr[i].target == C_CAM || (g_ptr[i].target == C_STICK && !touch_menu_active())) && !g_ptr[i].thr && now_s() - g_ptr[i].t0 < 0.3 &&
                                          fabsf(g_ptr[i].x - g_ptr[i].x0) < g_h * 0.02f && fabsf(g_ptr[i].y - g_ptr[i].y0) < g_h * 0.02f) {
             double t = now_s();
-            if (t - g_two_t < 0.4 && (field_gest() || touch_menu_active())) { g_two_t = 0; g_tap_mute = t + 0.3; if (g_aim) { g_aim = 0; for (int j = 0; j < 10; j++) g_ptr[j].aim = 0; fprintf(stderr, "[touch] aim cancelled\n"); }   // two fingers: B, and no throw
+            if (t - g_two_t < 0.4 && (field_gest() || touch_menu_active()) && !touch_menu_blocked()) { g_two_t = 0; g_tap_mute = t + 0.3; if (g_aim) { g_aim = 0; for (int j = 0; j < 10; j++) g_ptr[j].aim = 0; fprintf(stderr, "[touch] aim cancelled\n"); }   // two fingers: B, and no throw
                 dm_input_press(DM_BTN_B, 80000000ull); click_locked(); }
             else if (t >= g_tap_mute && !g_ptr[i].lp) { static int dg = -1; if (dg < 0) dg = getenv("DM_TOUCH_DIAG") != NULL; if (dg && !touch_menu_active()) touch_menu_tap(g_ptr[i].x0, g_ptr[i].y0, g_w, g_h);   // (diagnosis: what is under the tap)
-                uint64_t hb = GESTURES && field_gest() && !touch_menu_active() && !touch_menu_cutscene() ? hud_hint(g_ptr[i].x0, g_ptr[i].y0) : 0;
+                uint64_t hb = GESTURES && field_gest() && !touch_menu_active() && !touch_menu_cutscene() && !touch_menu_blocked() ? hud_hint(g_ptr[i].x0, g_ptr[i].y0) : 0;
                 if (hb) { dm_input_press_frames(hb, 150000000ull, 4); click_locked(); static int nh; if (nh++ < 20) fprintf(stderr, "[touch] HUD hint %s\n", hb == DM_BTN_UP ? "up" : hb == DM_BTN_DOWN ? "down" : "minus"); }
                 else if (touch_menu_active() && menu_back(g_ptr[i].x0, g_ptr[i].y0)) { touch_menu_back(); click_locked(); }
-                else if (touch_menu_active()) touch_menu_tap(g_ptr[i].x0, g_ptr[i].y0, g_w, g_h); else if (GESTURES && field_gest() && g_ptr[i].target == C_CAM) { dm_input_press(DM_BTN_A, 80000000ull); click_locked(); } }
+                else if (touch_menu_active()) touch_menu_tap(g_ptr[i].x0, g_ptr[i].y0, g_w, g_h);
+                else if (touch_menu_blocked()) { static int nb; if (nb++ < 10) fprintf(stderr, "[touch] tap on a menu that takes no taps (Menu taps: moves only): nothing\n"); }
+                else if (GESTURES && field_gest() && g_ptr[i].target == C_CAM) { dm_input_press(DM_BTN_A, 80000000ull); click_locked(); } }
         }
         // swipes on an open menu (outside the controls): left / right move across its list, one item per 0.08 of the screen height travelled (finger left =
         // the next one to the right); up / down scroll it with the right stick while the finger is down (recompute_locked)
@@ -593,7 +600,7 @@ void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32
         //   Off unless DM_TOUCH_CAM_SWIPES=1: a quick turn of the camera is the same swipe, and it switched the Pokémon as the camera turned (Galaxy S25+, 2026-11-20).
         //   The selector's own swipes and taps (above) and the L / R buttons switch them
         static int cam_sw = -1; if (cam_sw < 0) { const char *e = getenv("DM_TOUCH_CAM_SWIPES"); cam_sw = e && !strcmp(e, "1"); }
-        for (int i = 0; i < 10; i++) if (cam_sw && GESTURES && field_gest() && g_ptr[i].id == id && g_ptr[i].target == C_CAM && !g_ptr[i].thr && !g_ptr[i].lp && now_s() - g_ptr[i].t0 < 0.35 && !touch_menu_active()) {
+        for (int i = 0; i < 10; i++) if (cam_sw && GESTURES && field_gest() && g_ptr[i].id == id && g_ptr[i].target == C_CAM && !g_ptr[i].thr && !g_ptr[i].lp && now_s() - g_ptr[i].t0 < 0.35 && !touch_menu_active() && !touch_menu_blocked()) {
             float sx = g_ptr[i].x - g_ptr[i].x0, sy = g_ptr[i].y - g_ptr[i].y0; uint64_t sb = 0;
             if (fabsf(sx) > g_h * 0.10f && fabsf(sy) < fabsf(sx) * 0.6f) sb = sx > 0 ? DM_BTN_R : DM_BTN_L;
             else if (sy > g_h * 0.10f && fabsf(sx) < sy * 0.6f) sb = DM_BTN_X;
@@ -614,7 +621,7 @@ void touch_ui_event(const AInputEvent *e, float w, float h, uint64_t *btn, int32
             int32_t id = AMotionEvent_getPointerId(e, k);
             for (int i = 0; i < 10; i++) if (g_ptr[i].id == id) {
                 g_ptr[i].x = AMotionEvent_getX(e, k); g_ptr[i].y = AMotionEvent_getY(e, k);
-                if (g_ptr[i].target == C_CAM && !g_ptr[i].thr && act == AMOTION_EVENT_ACTION_MOVE && GESTURES && field_gest() && now_s() - g_ptr[i].t0 < 0.3 && !touch_menu_active()) {   // a quick swipe up: a throw
+                if (g_ptr[i].target == C_CAM && !g_ptr[i].thr && act == AMOTION_EVENT_ACTION_MOVE && GESTURES && field_gest() && now_s() - g_ptr[i].t0 < 0.3 && !touch_menu_active() && !touch_menu_blocked()) {   // a quick swipe up: a throw
                     float up = g_ptr[i].y0 - g_ptr[i].y; if (up > g_h * 0.10f && fabsf(g_ptr[i].x - g_ptr[i].x0) < up * 0.5f) { g_ptr[i].thr = 1; g_cam_vx = g_cam_vy = 0; click_locked(); }
                 }
                 if ((g_ptr[i].target == C_CAM || g_ptr[i].target == C_THROW) && !g_ptr[i].thr && act == AMOTION_EVENT_ACTION_MOVE) {   // the finger's speed, smoothed (the throw button's finger aims)
@@ -774,6 +781,7 @@ void touch_ui_setting(const char *key, const char *value) {
     else if (!strcmp(key, "DM_TOUCH_CAM_SENS")) { int v = value ? atoi(value) : 100; g_cam_pct = v < 25 || v > 300 ? 100 : v; }
     else if (!strcmp(key, "DM_TOUCH_CAMERA")) g_cam_stick = value && !strcmp(value, "stick");
     else if (!strcmp(key, "DM_TOUCH_RSTICK")) { g_rs_off = value && !strcmp(value, "off"); g_w = g_h = 0; }
+    else if (!strcmp(key, "DM_TOUCH_MENU")) touch_menu_mode(value);
 #ifdef __ANDROID__
     else { void touch_ui_haptic_setting(const char *, const char *); touch_ui_haptic_setting(key, value); }   // DM_TOUCH_HAPTIC, DM_RUMBLE
 #endif
