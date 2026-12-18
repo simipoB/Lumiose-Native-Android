@@ -1008,7 +1008,7 @@ public final class SetupActivity extends Activity {
     // a setup step's name (setup_game.py STEP lines) in the player's language: a number in it ("translate 2 shaders") is the %s of one translation
     private String step(String s) { java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(s); return m.find() ? T.t(this, s.replaceFirst("\\d+", "%s"), m.group()) : T.t(this, s); }
     // work before the game starts: shaders captured last time, or mods switched on or changed since their shaders were last read (GameActivity asks too)
-    static boolean pendingWork(Context c, File gameDir) { return !pendingCaptures(gameDir).isEmpty() || modShaderState(c, gameDir) != null || texPrefillPending(gameDir); }
+    static boolean pendingWork(Context c, File gameDir) { return !pendingCaptures(gameDir).isEmpty() || modPluginsPending(gameDir) || modShaderState(c, gameDir) != null || texPrefillPending(gameDir); }
     // the textures for a GPU without BC not converted yet (startTexPrefill): a game set up before this step came in gets it at its next start, as a new one does in setup
     static boolean texPrefillPending(File gameDir) {
         if (!new File(gameDir, "ready").exists()) return false;
@@ -1050,6 +1050,25 @@ public final class SetupActivity extends Activity {
         for (File f : fs) { if (f.isDirectory()) { fingerprint(f, cut, fp); continue; }
             String s = f.getPath().substring(cut) + "|" + f.length() + "|" + f.lastModified(); for (int i = 0; i < s.length(); i++) fp[0] = (fp[0] ^ s.charAt(i)) * 1099511628211L; }
     }
+    // Mods' code plugins (exefs/subsdkN, exlaunch: Compass for Scarlet / Violet) not yet rewritten for this phone, or changed since (<mod>/exefs/.dm/subsdkN.src holds
+    //   "size time" of the file it was made from: android_main.c mods_plugins loads only those that match); env.txt DM_MOD_PLUGINS=0 leaves them out
+    static boolean modPluginsPending(File gameDir) {
+        if (envOf(gameDir, "DM_MOD_PLUGINS").equals("0")) return false;
+        File mods = new File(gameDir, "mods"); String[] names = mods.list(); if (names == null) return false;
+        for (String n : names) { if (n.startsWith(".") || n.startsWith("-") || n.equals("romfs")) continue; File ex = new File(new File(mods, n), "exefs");
+            for (int k = 0; k <= 9; k++) { File src = new File(ex, "subsdk" + k); if (!src.isFile()) continue;
+                String have = ""; try (BufferedReader r = new BufferedReader(new FileReader(new File(new File(ex, ".dm"), "subsdk" + k + ".src")))) { String l = r.readLine(); if (l != null) have = l.trim(); } catch (IOException e) { }
+                if (!have.equals(src.length() + " " + src.lastModified()) || !new File(new File(ex, ".dm"), "subsdk" + k + ".patched.bin").isFile()) return true; } }
+        return false;
+    }
+    private void startModPlugins() {
+        if (!modPluginsPending(gameDir())) { startModShaders(); return; }
+        bar.setMax(100); bar.setProgress(0); status.setText(T.t(this, "Preparing your mods' code for this phone..."));
+        runSetup(new ArrayList<>(Arrays.asList("--mod-plugins", new File(gameDir(), "mods").getPath())), err -> {
+            if (err != null) Toast.makeText(this, T.t(this, "Could not prepare a mod's code (%s); that mod's code stays off.", err), Toast.LENGTH_LONG).show();
+            startModShaders();
+        });
+    }
     private void startModShaders() {
         String[] st = modShaderState(this, gameDir()); if (st == null) { startFlatNormals(); return; }
         bar.setMax(300); bar.setProgress(0); status.setText(T.t(this, "Reading the shaders of your mods..."));
@@ -1081,12 +1100,12 @@ public final class SetupActivity extends Activity {
         });
     }
     private void startCaptures() {
-        List<String> todo = pendingCaptures(); if (todo.isEmpty()) { startModShaders(); return; }
+        List<String> todo = pendingCaptures(); if (todo.isEmpty()) { startModPlugins(); return; }
         bar.setMax(300); bar.setProgress(0); status.setText(T.t(this, "Adding %d shader(s) the game made last time...", todo.size()));
         runSetup(new ArrayList<>(Arrays.asList("--captures", new File(gameDir(), "nvn_capture").getPath())), err -> {
             if (err != null) { status.setText(T.t(this, "Could not add the new shaders (%s); the game still plays without them.", err)); return; }
             try (FileWriter w = new FileWriter(new File(gameDir(), "captures_done"), true)) { for (String n : todo) w.write(n + "\n"); } catch (IOException e) { }
-            startModShaders();
+            startModPlugins();
         });
     }
     // setup_game.py with the given arguments (plus the folders every run needs): progress from its "STEP n/total what" lines (100 bar units a step) and, inside a step,

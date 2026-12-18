@@ -663,10 +663,14 @@ public final class GameMenu {
                            : f[1].equals("nobid") ? t(a, "its code patch %s names no game version (@nsobid): not applied", fn)
                            : t(a, "its code patch %s went in only partly (%s lines skipped): the mod may not work, or may crash the game", fn, f[3]);
                 TextView w = text(a, "⚠ " + msg, 13, WARN, false); w.setPadding(0, dp(a, 4), 0, 0); c.addView(w); }
+            // a mod with its own code (exefs/subsdk0-9, an exlaunch plugin such as Pokémon Compass): on the S25+ (12-17) Compass started a new game but refused a save
+            //   made without it ("save data cannot be loaded"; the save itself was left unchanged), so say so before the player turns it on
+            if (hasCodePlugin(m)) { TextView w = text(a, "ⓘ " + t(a, "This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again."), 13, SUB, false); w.setPadding(0, dp(a, 4), 0, 0); c.addView(w); }
             c.setOnClickListener(v -> { if (m.renameTo(new File(m.getParentFile(), on ? "-" + plain(m) : plain(m)))) RESTART.add("mods"); redraw(); });
         }
         note(a, where(a));
     }
+    private static boolean hasCodePlugin(File mod) { for (int i = 0; i <= 9; i++) if (new File(mod, "exefs/subsdk" + i).isFile()) return true; return false; }   // (android_main.c mods_plugins)
     private static String gameFolder(Activity a) { File d = GameSettings.dir(a); return d.equals(GameSettings.root(a)) ? "files" : "files/" + d.getName(); }   // (as Android/data/<package>/ sees it)
     private static String where(Activity a) {
         return t(a, "Put each mod in its own folder in Android/data/%s/%s/mods/ — <mod>/romfs for files, <mod>/exefs for .pchtxt code patches (they must be made for %s %s).",
@@ -1304,14 +1308,19 @@ public final class GameMenu {
     // the path inside the mod folder for a zip entry: from its romfs/ or exefs/ part on; a .pchtxt elsewhere goes to exefs/; anything else is left out
     static String modPath(String p) {
         String[] parts = p.split("/");
+        // macOS's resource-fork copies (__MACOSX/..., ._name) are not the mod's files: several Z-A mods on GameBanana carry __MACOSX/romfs/._* beside their romfs/
+        for (String q : parts) if (q.equals("__MACOSX") || q.startsWith("._")) return null;
         for (int i = 0; i < parts.length - 1; i++) { String q = parts[i].toLowerCase(java.util.Locale.ROOT);
             if (q.equals("romfs") || q.equals("exefs")) { StringBuilder sb = new StringBuilder(q);
                 for (int j = i + 1; j < parts.length; j++) { if (parts[j].equals("..")) return null; sb.append('/').append(parts[j]); } return sb.toString(); } }
-        // a mod packed from the game's own top folders, without a romfs/ above them (Team Seri's Scarlet / Violet mods: world/scene/...): those go under romfs/
-        for (int i = 0; i < parts.length - 1; i++) if (ROMFS_TOPS.contains(parts[i].toLowerCase(java.util.Locale.ROOT))) { StringBuilder sb = new StringBuilder("romfs");
-            for (int j = i; j < parts.length; j++) { if (parts[j].equals("..")) return null; sb.append('/').append(parts[j]); } return sb.toString(); }
-        String last = parts[parts.length - 1];
-        return last.toLowerCase(java.util.Locale.ROOT).endsWith(".pchtxt") && !last.contains("..") ? "exefs/" + last : null;
+        // a mod packed from the game's own top folders, without a romfs/ above them (Team Seri's Scarlet / Violet mods: world/scene/...; Z-A's ik_chara/, ik_pokemon/,
+        //   ik_effect/...: every ik_ folder is one of the game's): those go under romfs/
+        for (int i = 0; i < parts.length - 1; i++) { String q = parts[i].toLowerCase(java.util.Locale.ROOT);
+            if (ROMFS_TOPS.contains(q) || q.startsWith("ik_")) { StringBuilder sb = new StringBuilder("romfs");
+                for (int j = i; j < parts.length; j++) { if (parts[j].equals("..")) return null; sb.append('/').append(parts[j]); } return sb.toString(); } }
+        // loose code patches: .pchtxt (IPSwitch) and .ips / IPS32 named by the build ID (Atmosphère's atmosphere/exefs_patches/<mod>/<build id>.ips) go to exefs/
+        String last = parts[parts.length - 1], ll = last.toLowerCase(java.util.Locale.ROOT);
+        return (ll.endsWith(".pchtxt") || ll.endsWith(".ips")) && !last.contains("..") ? "exefs/" + last : null;
     }
     private static final Set<String> ROMFS_TOPS = new HashSet<>(Arrays.asList("world", "chara", "pokemon", "field", "field_graphic", "ui", "message", "script", "effect",
         "avalon", "ai", "gfx", "obj", "system_resource", "demo", "sound", "shader", "arc", "bin"));

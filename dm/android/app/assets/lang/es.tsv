@@ -834,3 +834,6 @@ A elsewhere	A en el resto
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	A en el resto: un toque en cualquier otro menú pulsa A (como en la 1.1.14)
 Every menu	Todos los menús
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	Todos los menús: un toque elige lo que está bajo el dedo en cualquier menú (puede elegir otra opción)
+Preparing your mods' code for this phone...	Preparando el código de tus mods para este teléfono...
+Could not prepare a mod's code (%s); that mod's code stays off.	No se pudo preparar el código de un mod (%s); el código de ese mod queda desactivado.
+This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	Este mod añade su propio código. Los mods así (Pokémon Compass, por ejemplo) pueden necesitar una partida nueva: una partida guardada sin el mod puede no cargar mientras esté activado. Tu partida no se modifica: desactiva el mod para volver a jugarla.

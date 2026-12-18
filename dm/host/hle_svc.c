@@ -200,6 +200,106 @@ static void map_add(uint64_t b, uint64_t n, uint64_t src, uint32_t st) {   // ca
 }
 static void map_del(int i) { g_map[i] = g_map[--g_nmap]; }   // caller holds g_map_lock
 
+// ---- Mod code plugins (exlaunch's subsdk, Compass for Scarlet / Violet: loader.c g_dm_plugins) ----
+// exlaunch writes its hooks through a second, writable view of the code: svcMapProcessMemory(rw, own process, code, size) (exlaunch rw_pages.cpp). Horizon maps the same
+//   physical pages twice; here the code pages are moved into a memfd the first time a range is asked for (copied, then mapped back over themselves MAP_SHARED with the
+//   protection they had), and the view is the same memfd mapped read-write at the address exlaunch chose (virtmemFindAslr: a free spot of the guest address space).
+//   ART's JIT keeps its code the same way (a memfd mapped executable and writable), so Android lets an app do it. Only a plugin asks: games never call 0x74 / 0x75
+extern int g_dm_plugins; extern uint8_t *g_fake_rtld;   // (loader.c: plugins loaded; the stand-in rtld before main)
+#if defined(__linux__)
+#include <sys/syscall.h>
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 1u
+#endif
+static struct { uint64_t lo, hi; int fd; } g_shr[64]; static int g_nshr;
+static int shr_at(uint64_t a) { for (int i = 0; i < g_nshr; i++) if (a >= g_shr[i].lo && a < g_shr[i].hi) return i; return -1; }
+// the protection of the host mapping holding a, and where that mapping ends (/proc/self/maps); -1 when nothing is mapped there
+static int host_prot(uint64_t a, uint64_t *end) {
+    FILE *f = fopen("/proc/self/maps", "r"); char ln[512]; int prot = -1;
+    while (f && fgets(ln, sizeof ln, f)) { unsigned long s, e; char pr[8] = "";
+        if (sscanf(ln, "%lx-%lx %7s", &s, &e, pr) != 3 || a < s || a >= e) continue;
+        prot = (pr[0] == 'r' ? PROT_READ : 0) | (pr[1] == 'w' ? PROT_WRITE : 0) | (pr[2] == 'x' ? PROT_EXEC : 0); *end = e; break; }
+    if (f) fclose(f);
+    return prot;
+}
+// [lo, hi) (host pages) backed by memfds from here on: the parts not yet shared are copied into a new memfd and mapped back in place; 0 = done
+static int share_range(uint64_t lo, uint64_t hi) {
+    for (uint64_t a = lo; a < hi; ) {
+        int k = shr_at(a); if (k >= 0) { a = g_shr[k].hi; continue; }
+        uint64_t e = hi; for (int i = 0; i < g_nshr; i++) if (g_shr[i].lo > a && g_shr[i].lo < e) e = g_shr[i].lo;
+        if (g_nshr >= (int)(sizeof g_shr / sizeof *g_shr)) { LOG("[RED] plugins: too many shared code ranges"); return -1; }
+        int fd = (int)syscall(__NR_memfd_create, "dm-plugin-code", MFD_CLOEXEC);
+        if (fd < 0 || ftruncate(fd, (off_t)(e - a)) || pwrite(fd, (void *)a, e - a, 0) != (ssize_t)(e - a)) {
+            LOG("[RED] plugins: the code at %#llx+%#llx could not be copied into shared memory (%s)", (unsigned long long)a, (unsigned long long)(e - a), strerror(errno)); if (fd >= 0) close(fd); return -1; }
+        // that this phone lets such memory run (as for ART's JIT) before anything is replaced: the game stays as it was otherwise
+        void *t = mmap(NULL, e - a, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+        if (t == MAP_FAILED) { LOG("[RED] plugins: shared code memory cannot be made executable on this phone (%s): the plugin cannot hook the game", strerror(errno)); close(fd); return -1; }
+        munmap(t, e - a);
+        for (uint64_t p = a; p < e; ) {
+            uint64_t pe = e; int prot = host_prot(p, &pe); if (pe > e) pe = e;
+            if (prot < 0) { LOG("[RED] plugins: %#llx is not mapped", (unsigned long long)p); close(fd); return -1; }
+            if (mmap((void *)p, pe - p, prot, MAP_SHARED | MAP_FIXED, fd, (off_t)(p - a)) == MAP_FAILED) die("plugins: the code at %#llx could not be mapped back (%s)", (unsigned long long)p, strerror(errno));
+            p = pe;
+        }
+        __builtin___clear_cache((char *)a, (char *)e);
+        g_shr[g_nshr].lo = a; g_shr[g_nshr].hi = e; g_shr[g_nshr].fd = fd; g_nshr++;
+        LOG("plugins: code %#llx+%#llx now in shared memory (a writable view can be made)", (unsigned long long)a, (unsigned long long)(e - a));
+        a = e;
+    }
+    return 0;
+}
+// svc 0x74 MapProcessMemory(dst, process, src, size) / 0x75 UnmapProcessMemory(dst, process, src, size): only this process (exlaunch passes the handle GetInfo 65001 gave)
+static uint64_t procmem_svc(int num, uint64_t *regs) {
+    uint64_t dst = regs[0], src = regs[2], size = regs[3], pg = (uint64_t)getpagesize();
+    if (!g_dm_plugins) { LOG("[RED] svc %#x %sProcessMemory without a mod plugin: refused", num, num == 0x74 ? "Map" : "Unmap"); regs[0] = 0xE401; return 0; }
+    if ((dst | src | size) & (pg - 1) || !size) {
+        LOG("[RED] plugins: %sProcessMemory %#llx <- %#llx +%#llx is not on %llu KB pages (this phone's page size): refused", num == 0x74 ? "Map" : "Unmap",
+            (unsigned long long)dst, (unsigned long long)src, (unsigned long long)size, (unsigned long long)(pg >> 10));
+        regs[0] = 0xCC01; return 0; }
+    int in_as = dm_guest_as_contains((uintptr_t)dst) && dm_guest_as_contains((uintptr_t)(dst + size - 1));
+    pthread_mutex_lock(&g_map_lock);
+    if (num == 0x75) {
+        int k = map_find(dst, size);
+        if (!k || g_map[k - 1].base != dst || g_map[k - 1].size != size || g_map[k - 1].state != 0x0F) { pthread_mutex_unlock(&g_map_lock); regs[0] = 0xD401; return 0; }
+        if (in_as) mmap((void *)dst, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_NORESERVE, -1, 0); else munmap((void *)dst, size);   // (the guest address space stays reserved)
+        map_del(k - 1); pthread_mutex_unlock(&g_map_lock);
+        regs[0] = 0; return 0;
+    }
+    if ((uint8_t *)dst < g_heap + g_heap_cap && (uint8_t *)dst + size > g_heap) { pthread_mutex_unlock(&g_map_lock); regs[0] = 0xDC01; return 0; }   // (not over the heap region)
+    if (map_find(dst, size) || share_range(src, src + size)) { pthread_mutex_unlock(&g_map_lock); regs[0] = 0xDC01; return 0; }
+    for (uint64_t a = src; a < src + size; ) {
+        int k = shr_at(a); uint64_t e = g_shr[k].hi < src + size ? g_shr[k].hi : src + size;
+        void *want = (void *)(dst + (a - src));
+        void *p = mmap(want, e - a, PROT_READ | PROT_WRITE, MAP_SHARED | (in_as ? MAP_FIXED : MAP_FIXED_NOREPLACE), g_shr[k].fd, (off_t)(a - g_shr[k].lo));
+        if (p != want) { LOG("[RED] plugins: the writable view at %p could not be mapped (%s)", want, strerror(errno)); if (p != MAP_FAILED) munmap(p, e - a);
+            pthread_mutex_unlock(&g_map_lock); regs[0] = 0xDC01; return 0; }
+        a = e;
+    }
+    map_add(dst, size, src, 0x0F /*ProcessMemory*/);
+    pthread_mutex_unlock(&g_map_lock);
+    { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) LOG("plugins: writable view %#llx of the code at %#llx+%#llx (%s)", (unsigned long long)dst, (unsigned long long)src, (unsigned long long)size, module_of((void *)src) ? module_of((void *)src)->name : "?"); }
+    regs[0] = 0; return 0;
+}
+// QueryMemory outside the guest's regions with plugins loaded: exlaunch walks the whole address space from 0 to find the modules (mem_layout.cpp FindModules), so host
+//   memory is answered as one free block up to the next region the guest knows (the guest address space, the modules and their patch areas, the stand-in rtld, this
+//   thread's stack), not 4 KB at a time; the last block ends at the top of the address space, where the walk wraps and stops
+static void qm_host_free(uint64_t addr, uint64_t *base, uint64_t *size) {
+    uint64_t lo = 0, hi = 0;   // hi 0 = the top
+    #define QM_EDGE(s, e) do { uint64_t s_ = (s), e_ = (e); if (e_ <= addr && e_ > lo) lo = e_; if (s_ > addr && (!hi || s_ < hi)) hi = s_; } while (0)
+    QM_EDGE((uint64_t)g_as, (uint64_t)g_as + RESERVE);
+    if (g_fake_rtld) QM_EDGE((uint64_t)g_fake_rtld, (uint64_t)g_fake_rtld + 0xC000);
+    for (int i = 0; i < g_nmod; i++) { uint64_t b = (uint64_t)g_mod[i].base; QM_EDGE(b, b + g_mod[i].size);
+        if (g_mod[i].patch_off < 0) QM_EDGE(b + g_mod[i].patch_off, b + g_mod[i].patch_off + g_mod[i].patch_len); }
+    { uint64_t top = (uint64_t)pthread_get_stackaddr_np(pthread_self()), ssz = pthread_get_stacksize_np(pthread_self()); QM_EDGE(top - ssz, top); }
+    #undef QM_EDGE
+    *base = lo; *size = hi - lo;   // (hi 0: up to 2^64, the size wraps as Horizon's last block does)
+}
+#else
+static uint64_t procmem_svc(int num, uint64_t *regs) { (void)num; regs[0] = 0xE401; return 0; }
+static void qm_host_free(uint64_t addr, uint64_t *base, uint64_t *size) { *base = addr & ~0xFFFull; *size = 0x1000; }
+#endif
+
+
 // One bit per 4 KB page of the alias region (mapped = 1): Map sets bits, Unmap clears them; returns the number of pages whose state really changed (signed: positive for Map, negative for Unmap)
 static int64_t alias_pages(uint64_t off, uint64_t n, int map) {
     int64_t ch = 0;
@@ -324,6 +424,8 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
                 if (g_map[i].base > addr && g_map[i].base < hi) hi = g_map[i].base;
             }
             base=lo; size=hi-lo; state=0; perm=0; }
+        else if (g_fake_rtld && a >= g_fake_rtld && a < g_fake_rtld + 0xC000) {   // the stand-in rtld (plugins: exlaunch counts the first module it finds as rtld)
+            uint64_t r = (uint64_t)g_fake_rtld, i = (addr - r) >> 14; base = r + (i << 14); size = 0x4000; state = i == 2 ? 4 : 3; perm = i == 0 ? 5 : i == 1 ? 1 : 3; }
         else if (module_of(a)) {
             // Loaded module: report the regions in Horizon's layout -- code [0, ro) Code+RX, read-only [ro, data) Code+R, data and bss [data, patch area) CodeData+RW.
             // The SDK's C++ exception unwinding (nn::ro::detail::GetExceptionInfo) walks back from the PC over "Code+RX" regions to find the module start, forward over Code then CodeData to find its end, then reads MOD0 at the module start for .eh_frame_hdr.
@@ -345,6 +447,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             uint64_t top = (uint64_t)pthread_get_stackaddr_np(pthread_self()), ssz = pthread_get_stacksize_np(pthread_self());
             if (addr < top && addr >= top - ssz) { base = top - ssz; size = ssz; state = 0xB/*Stack*/; perm = 3; }
             // Other host memory: report "free, no permissions" (the 4 KiB page around it) as Horizon does for unmapped addresses. It used to report Code+RX, and GetExceptionInfo walking back from main merged on through host memory down to 0
+            else if (g_dm_plugins) { qm_host_free(addr, &base, &size); state = 0; perm = 0; }   // (plugins: one block to the next known region, for exlaunch's walk)
             else { base=addr & ~0xFFFull; size=0x1000; state=0/*Free*/; perm=0; } }
         pthread_mutex_unlock(&g_map_lock);
         if (mi) { uint64_t *m=(uint64_t*)mi; m[0]=base; m[1]=size; ((uint32_t*)mi)[4]=state; ((uint32_t*)mi)[5]=0; ((uint32_t*)mi)[6]=perm; ((uint32_t*)mi)[7]=0; ((uint32_t*)mi)[8]=0; }
@@ -413,7 +516,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         if (regs[0] & 0x80000000ull) return 0;   // notification only, can continue
         _exit(42);
     }
-    case 0x1E: regs[0] = 0; regs[1] = guest_ns() * 12 / 625; return 0;   // GetSystemTick
+    case 0x1E: { uint64_t t = guest_ns() * 12 / 625; regs[0] = g_dm_plugins ? t : 0; regs[1] = t; return 0; }   // GetSystemTick: Horizon returns the tick in x0. Kept at 0 for the games themselves (as tested); a mod's code plugin gets the real value: exlaunch seeds its random ASLR pick from it, and with 0 every pick was the same and its start-up spun forever (Compass, 12-17)
     case 0x27: {  // OutputDebugString(str, len)
         if (g_flag.dbg) fprintf(stderr, "[guest] %.*s\n", (int)regs[1], (char *)regs[0]);
         regs[0] = 0; return 0;
@@ -437,10 +540,12 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         case I_ProgramId: { uint64_t dm_program_id(void); v = dm_program_id(); break; }   // default from the game profile's program_id; DM_PROGRAM_ID=hex overrides
         case I_IsApplication: v = 1; break;
         case I_UserExcAddr: { static _Alignas(0x1000) uint8_t ctx[0x1000]; v = (uint64_t)ctx; break; }   // user exception context area: newer SDKs' SetDyingMessageRegion writes to +0x1c0 (0 would write through a null pointer)
+        case 65001: v = g_dm_plugins ? 0xFFFF8001 : 0; break;   // Mesosphere's InfoType_MesosphereCurrentProcess: this process's handle (exlaunch cur_proc_handle.cpp; only with a plugin loaded)
         default: v = 0; break;
         }
         regs[0] = 0; regs[1] = v; return 0;
     }
+    case 0x74: case 0x75: return procmem_svc(num, regs);   // Map / UnmapProcessMemory: mod plugins' writable code views
     default:
         if (!g_seen[num & 0xff]) { g_seen[num & 0xff] = 1; LOG("SVC %#x x0=%#llx x1=%#llx x2=%#llx (placeholder returns success)", num, regs[0], regs[1], regs[2]); }
         regs[0] = 0; return 0;

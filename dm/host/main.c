@@ -114,6 +114,11 @@ static void host_preload(int argc, char **argv) {
         LOG("game arguments from the game profile: %s", DM_GAME_ARGS);
     }
     if (!n) { static const char *def[] = DM_GAME_MODULES; for (int k = 0; k < DM_GAME_NMOD && n < MAX_MOD; k++) names[n++] = def[k]; }   // default module list from the game profile's modules (Mario: main sdk)
+    // Mod code plugins (android_main.c mods_plugins: each enabled mod's exefs/subsdkN, rewritten into <mod>/exefs/.dm by the setup screen): loaded after main and the
+    //   game's own subsdks, before sdk, as Horizon loads a mod's subsdk; DM_PLUGINS=path:path (each "<folder>/<module name>")
+    { const char *pl = getenv("DM_PLUGINS");
+      if (pl && *pl) { char *s = strdup(pl); int at = n; for (int k = 0; k < n; k++) if (!strcmp(names[k], "sdk")) { at = k; break; }
+          for (char *t = strtok(s, ":"); t && n < MAX_MOD; t = strtok(NULL, ":")) { for (int k = n; k > at; k--) names[k] = names[k - 1]; names[at++] = t; n++; } } }
     load_modules(argv[1], names, n);
 #if defined(__linux__)
     { extern void dm_boot_mark(const char *what) __attribute__((weak)); if (dm_boot_mark) dm_boot_mark("game modules mapped"); }

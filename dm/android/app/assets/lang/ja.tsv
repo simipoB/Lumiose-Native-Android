@@ -834,3 +834,6 @@ A elsewhere	ほかはA
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	ほかはA：ほかのメニューをタップするとAを押します（1.1.14と同じ）
 Every menu	すべてのメニュー
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	すべてのメニュー：どのメニューでも指の下の項目を選びます（違う項目を選ぶことがあります）
+Preparing your mods' code for this phone...	Modのコードをこのスマホ用に準備しています...
+Could not prepare a mod's code (%s); that mod's code stays off.	Modのコードを準備できませんでした（%s）。そのModのコードはオフのままです。
+This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	このModは独自のコードを追加します。このようなMod（例：Pokémon Compass）は新しいゲームが必要な場合があります。Modなしで作ったセーブは、Modがオンの間は読み込めないことがあります。セーブは変更されません。Modをオフにすれば、またそのセーブで遊べます。

@@ -753,3 +753,6 @@ A elsewhere	其他為A
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	其他為A：點按其他任何選單都會按下A（與1.1.14相同）
 Every menu	所有選單
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	所有選單：在任何選單中點按都會選擇手指下的項目（可能選錯）
+Preparing your mods' code for this phone...	正在為這支手機準備模組程式碼...
+Could not prepare a mod's code (%s); that mod's code stays off.	無法準備某個模組的程式碼（%s）；該模組的程式碼維持關閉。
+This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	此模組會加入自己的程式碼。這類模組（例如 Pokémon Compass）可能需要新遊戲：在開啟模組時，未使用該模組的存檔可能無法讀取。你的存檔不會被更改：關閉模組即可繼續玩原本的存檔。

@@ -521,7 +521,41 @@ static int pchtxt_apply(module_t *m, uint64_t lim, int64_t p0, int64_t p1, const
     if (applied) LOG("%s: %d patch(es) from %s", m->name, applied, path);
     return applied;
 }
-// the .pchtxt files of one folder, in name order; depth 1 also looks into each mod folder as the Switch emulators lay them out (<mod>/exefs/*.pchtxt, or <mod>/*.pchtxt);
+// One .ips code patch (Atmosphère's exefs_patches format, also read by the Switch emulators from a mod's exefs/): the file is named by the module's build ID in hex (up to
+//   64 characters, the ID's 32 bytes; at least 16 compared, as with @nsobid), then "PATCH" (3-byte offsets, ends with "EOF") or "IPS32" (4-byte offsets, ends with
+//   "EEOF"); each record {offset, big-endian; size u16; size bytes}, or size 0 = a run {count u16, one byte}. Offsets count the 0x100-byte NSO header, as .pchtxt's do.
+//   Same checks as a .pchtxt line, same status file for the Mods page
+static int ips_apply(module_t *m, uint64_t lim, int64_t p0, int64_t p1, const char *path, const char *nm) {
+    if (!m->build_id[0]) return 0;
+    int ps = pt_slot(path); size_t bl = 0; while (hex_nib(nm[bl]) >= 0) bl++;
+    if (ps >= 0 && bl >= 16) g_pt[ps].bid = 1;
+    if (bl < 16 || strncasecmp(nm, m->build_id, bl < 32 ? bl : 32)) return 0;   // another module or version (or not named by a build ID: "nobid")
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    if (ps >= 0) g_pt[ps].matched = 1;
+    uint8_t h[5]; int w32 = 0, applied = 0, recs = 0;
+    if (fread(h, 1, 5, f) != 5 || (memcmp(h, "PATCH", 5) && !(w32 = !memcmp(h, "IPS32", 5)))) { LOG("[RED] %s: not an IPS / IPS32 file, skipped", path); if (ps >= 0) g_pt[ps].skipped++; fclose(f); return 0; }
+    for (;;) {
+        uint8_t o[4]; size_t ol = w32 ? 4 : 3;
+        if (fread(o, 1, ol, f) != ol) { LOG("[RED] %s: ends without its end marker after %d record(s)", path, recs); break; }
+        if ((!w32 && !memcmp(o, "EOF", 3)) || (w32 && !memcmp(o, "EEOF", 4))) break;
+        uint64_t addr = w32 ? (uint64_t)o[0] << 24 | (uint64_t)o[1] << 16 | (uint64_t)o[2] << 8 | o[3] : (uint64_t)o[0] << 16 | (uint64_t)o[1] << 8 | o[2];
+        uint8_t sz[2]; if (fread(sz, 1, 2, f) != 2) break;
+        size_t nb = (size_t)sz[0] << 8 | sz[1]; static uint8_t buf[0x10000];   // (the loader runs on one thread)
+        if (nb) { if (fread(buf, 1, nb, f) != nb) { LOG("[RED] %s: record %d cut short", path, recs); if (ps >= 0) g_pt[ps].skipped++; break; } }
+        else { uint8_t rl[3]; if (fread(rl, 1, 3, f) != 3) break; nb = (size_t)rl[0] << 8 | rl[1]; memset(buf, rl[2], nb); }
+        recs++;
+        int64_t off = (int64_t)addr - 0x100;
+        if (!nb) continue;
+        if (off < 0 || (uint64_t)off + nb > lim) { LOG("[RED] %s: record %d: +%#llx (%zu bytes) is outside %s, skipped", path, recs, (unsigned long long)off, nb, m->name); if (ps >= 0) g_pt[ps].skipped++; continue; }
+        if (overlaps_rewrite(m, (uint64_t)off, nb, p0, p1)) { LOG("[RED] %s: record %d: +%#llx is code the host rewrote, skipped", path, recs, (unsigned long long)off); if (ps >= 0) g_pt[ps].skipped++; continue; }
+        memcpy(m->base + off, buf, nb); applied++; mod_page_note(m, (uint64_t)off, nb);
+    }
+    fclose(f);
+    if (ps >= 0) g_pt[ps].applied += applied;
+    if (applied) LOG("%s: %d patch(es) from %s", m->name, applied, path);
+    return applied;
+}
+// the code patches (.pchtxt, .ips) of one folder, in name order; depth 1 also looks into each mod folder as the Switch emulators lay them out (<mod>/exefs/*, or <mod>/*);
 // a mod folder named with a leading "-" or "." is switched off
 static int pchtxt_scan(module_t *m, uint64_t lim, int64_t p0, int64_t p1, const char *d, int depth, int *files) {
     struct dirent **ents = NULL; int n = scandir(d, &ents, NULL, alphasort), total = 0;
@@ -529,6 +563,7 @@ static int pchtxt_scan(module_t *m, uint64_t lim, int64_t p0, int64_t p1, const 
     for (int i = 0; i < n; i++) { const char *nm = ents[i]->d_name; size_t l = strlen(nm); char path[1200]; snprintf(path, sizeof path, "%s/%s", d, nm);
         struct stat st;
         if (l > 7 && !strcasecmp(nm + l - 7, ".pchtxt")) { (*files)++; total += pchtxt_apply(m, lim, p0, p1, path); }
+        else if (l > 4 && !strcasecmp(nm + l - 4, ".ips")) { (*files)++; total += ips_apply(m, lim, p0, p1, path, nm); }
         else if (depth > 0 && nm[0] != '.' && nm[0] != '-' && strcasecmp(nm, "romfs") && !stat(path, &st) && S_ISDIR(st.st_mode)) {
             char ex[1300]; snprintf(ex, sizeof ex, "%s/exefs", path);
             total += pchtxt_scan(m, lim, p0, p1, ex, 0, files) + pchtxt_scan(m, lim, p0, p1, path, 0, files);
@@ -540,7 +575,7 @@ static int pchtxt_scan(module_t *m, uint64_t lim, int64_t p0, int64_t p1, const 
 static int pchtxt_dir(module_t *m, uint64_t lim, int64_t p0, int64_t p1) {
     const char *d = getenv("DM_MODS_DIR"); if (!d || !*d || !m->build_id[0]) return 0;
     int files = 0, total = pchtxt_scan(m, lim, p0, p1, d, 1, &files);
-    if (files) LOG("%s: mods folder %s: %d .pchtxt file(s), %d patch(es) applied to this module", m->name, d, files, total);
+    if (files) LOG("%s: mods folder %s: %d code patch file(s) (.pchtxt, .ips), %d patch(es) applied to this module", m->name, d, files, total);
     return total;
 }
 // Built-in patches. (The 16:9 that PR #48 patched alone, MOVK X9, #0x8e39 / #0x3fe3 at +0x607de8, is a camera object's default aspect, which the game replaces
@@ -1391,7 +1426,17 @@ int mod_page_open(const module_t *m, uint64_t pg) {
     for (int k = 0; k < g_nmod_pg; k++) if (g_mod_pg[k].m == m && g_mod_pg[k].pg == pg) return 1;
     return 0;
 }
+// Mod code plugins (exlaunch subsdks, main.c DM_PLUGINS): the modules go into one reserved block in Horizon's order -- a stand-in rtld, main, the plugins, sdk --
+//   since exlaunch finds the modules by walking the address space upwards and takes the first as rtld and the second as main (mem_layout.cpp FindModules); mmap
+//   anywhere hands out addresses downwards, which would put sdk first
+static uint8_t *g_place, *g_place_end;
 static void *map_fixed_or_any(uint64_t want, size_t len, const char *name) {
+    if (g_place) {
+        if (want) LOG("[RED] plugins: %s has recompiled code at a fixed address; the plugin may not find the modules in Horizon's order", name);
+        else { size_t step = (len + 0xFFFF) & ~(size_t)0xFFFF;
+               if (g_place + step <= g_place_end) { void *p = mmap(g_place, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0); if (p != MAP_FAILED) { g_place += step + 0x10000; return p; } }
+               LOG("[RED] plugins: %s does not fit in the block reserved for the modules: mapped anywhere", name); }
+    }
     if (want) { void *p = mmap((void *)(uintptr_t)want, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED_NOREPLACE, -1, 0);
         if (p == (void *)(uintptr_t)want) return p;
         if (p != MAP_FAILED) munmap(p, len);
@@ -1439,22 +1484,48 @@ static void map_image(module_t *m, const char *dir) {
 }
 #endif
 
+int g_dm_plugins; uint8_t *g_fake_rtld;   // (hle_svc.c: mod code plugins loaded; the stand-in rtld's three 16 KB pages: code, read-only, data)
 void load_modules(const char *dir, const char **names, int n) {
     // Map everything and parse the symbol tables first, then relocate all at once (cross-module symbols must all be in place first)
     // DM_BOOTPROF: breakdown of ① host loading (milliseconds), to set the upper bound for ③ pre-relocation / mmap
     uint64_t t0 = now_ns(), tm = 0, tp = 0, tg = 0, tr = 0, t;
+    // a name with a folder ("<mod>/exefs/.dm/subsdk9", main.c DM_PLUGINS) is a mod's code plugin, rewritten into that folder; the others are in dir
+    static char mdir[MAX_MOD][1024]; const char *mdirs[MAX_MOD];
     for (int i = 0; i < n; i++) {
-        module_t *m = &g_mod[i];
-        strlcpy(m->name, names[i], sizeof m->name);
-        read_layout(m, dir);
+        module_t *m = &g_mod[i]; const char *sl = strrchr(names[i], '/');
+        if (sl) { snprintf(mdir[i], sizeof mdir[i], "%.*s", (int)(sl - names[i]), names[i]); mdirs[i] = mdir[i]; g_dm_plugins++; } else mdirs[i] = dir;
+        strlcpy(m->name, sl ? sl + 1 : names[i], sizeof m->name);
+        read_layout(m, mdirs[i]);
     }
+#if !TARGET_OS_IPHONE
+    if (g_dm_plugins) {
+        size_t need = 0x20000;   // (the stand-in rtld and its gap)
+        for (int i = 0; i < n; i++) { char pth[1100]; struct stat st; snprintf(pth, sizeof pth, "%s/%s.patched.bin", mdirs[i], g_mod[i].name);
+            size_t len = g_mod[i].patch_off < 0 ? (size_t)-g_mod[i].patch_off + g_mod[i].image_size : (!stat(pth, &st) ? (size_t)st.st_size : 0);
+            need += ((len + 0xFFFF) & ~(size_t)0xFFFF) + 0x20000; }
+        need += 0x1000000;
+        uint8_t *r = mmap(NULL, need, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+        if (r == MAP_FAILED) LOG("[RED] plugins: no block of %#zx for the modules: mapped anywhere", need);
+        else {
+            g_fake_rtld = mmap(r, 0xC000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+            if (g_fake_rtld == MAP_FAILED) g_fake_rtld = NULL;
+            else {   // code page: +4 = MOD0's offset (exlaunch reads it), MOD0 itself all zero; read-only page: the module name record {0, length, "rtld"}
+                uint32_t *c = (uint32_t *)g_fake_rtld; c[0] = 0x14000000u; c[1] = 8; memcpy(g_fake_rtld + 8, "MOD0", 4);
+                uint32_t *ro = (uint32_t *)(g_fake_rtld + 0x4000); ro[0] = 0; ro[1] = 4; memcpy(g_fake_rtld + 0x4008, "rtld", 4);
+                mprotect(g_fake_rtld, 0x8000, PROT_READ); }
+            g_place = r + 0x20000; g_place_end = r + need;
+            LOG("plugins: %d mod code plugin(s); modules placed in Horizon's order from %p", g_dm_plugins, g_place);
+        }
+    }
+#endif
     create_keys();
     for (int i = 0; i < n; i++) {
         module_t *m = &g_mod[i];
-        t = now_ns(); map_image(m, dir); tm += now_ns() - t;   // On return the code area is already read-only+execute; from here on the loader only writes data
+        t = now_ns(); map_image(m, mdirs[i]); tm += now_ns() - t;   // On return the code area is already read-only+execute; from here on the loader only writes data
         if (!i) tsd_check();
         t = now_ns(); parse_dynamic(m); tp += now_ns() - t;
-        t = now_ns(); register_gates(m, dir); tg += now_ns() - t;
+        t = now_ns(); register_gates(m, mdirs[i]); tg += now_ns() - t;
+        if (mdirs[i] != dir) LOG("%s: a mod's code plugin (%s), build %s", m->name, mdirs[i], m->build_id);
         LOG("%s: base %p size %#zx", names[i], m->base, m->size);
         g_nmod++;
     }

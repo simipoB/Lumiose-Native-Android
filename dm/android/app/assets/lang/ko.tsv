@@ -753,3 +753,6 @@ A elsewhere	다른 곳은 A
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	다른 곳은 A: 다른 메뉴를 탭하면 A를 눌러요 (1.1.14와 같아요)
 Every menu	모든 메뉴
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	모든 메뉴: 어떤 메뉴에서든 손가락 아래 항목을 골라요 (다른 항목을 고를 수 있어요)
+Preparing your mods' code for this phone...	모드의 코드를 이 폰에 맞게 준비하는 중...
+Could not prepare a mod's code (%s); that mod's code stays off.	모드의 코드를 준비하지 못했어요 (%s). 그 모드의 코드는 꺼진 채로 둡니다.
+This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	이 모드는 자체 코드를 추가합니다. 이런 모드(예: Pokémon Compass)는 새 게임이 필요할 수 있습니다. 모드 없이 만든 세이브는 모드가 켜져 있는 동안 불러오지 못할 수 있습니다. 세이브는 바뀌지 않습니다. 모드를 끄면 다시 그 세이브로 플레이할 수 있습니다.

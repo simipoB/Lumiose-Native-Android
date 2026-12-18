@@ -370,6 +370,14 @@ HLE_FORCE("_ZN2nn2fs21GetUtf16PathLengthMaxEPbPmPKc", "fsp-srv; host mounts have
 HLE_FORCE("_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc", "fsp-srv; host mounts have no UTF-16 entry name limit", Result, h_fs_GetUtf16EntryNameLengthMax, uint8_t *limited, uint64_t *out, const char *path) {
     (void)path; *limited = 0; *out = 0x300; return RES_OK;
 }
+// The SD card (nn::fs::MountSdCardForDebug, MountSdCard): only mod code plugins mount it (the Z-A debug menu keeps its logs and settings there; a retail game never does):
+//   the host folder DM_SDCARD (android_main.c: <files>/sdcard), made on first mount
+static Result mount_sd(const char *name) {
+    char b[1024]; const char *d = envdir("DM_SDCARD", "run/platform/sdcard", b, sizeof b); mkdir(d, 0755);
+    LOG("fs: SD card \"%s\" -> %s (a mod plugin)", name ? name : "?", d); return mount(name, d, 0);
+}
+HLE_FORCE("_ZN2nn2fs19MountSdCardForDebugEPKc", "fsp-srv; the debug SD card (mod plugins) -> host directory", Result, h_fs_MountSdDebug, const char *name) { return mount_sd(name); }
+HLE_FORCE("_ZN2nn2fs11MountSdCardEPKc", "fsp-srv; the SD card (mod plugins) -> host directory", Result, h_fs_MountSd, const char *name) { return mount_sd(name); }
 HLE_FORCE("_ZN2nn2fs21MountTemporaryStorageEPKc", "fsp-srv; temporary storage → host directory", Result, h_fs_MountTemp, const char *name) {
     char b[1024]; return mount(name, envdir("DM_TEMP", "run/platform/temp", b, sizeof b), 0);
 }

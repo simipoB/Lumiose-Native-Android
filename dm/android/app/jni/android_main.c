@@ -726,6 +726,29 @@ static void mod_root(const char *mods, const char *nm) {
     g_roots_len += snprintf(g_roots + g_roots_len, sizeof g_roots - g_roots_len, "%s%s", g_roots_len ? ":" : "", d); g_roots_n++; root_name(nm);
     fprintf(stderr, "boot: mod %s: RomFS files (load order %d)\n", nm, g_roots_n);
 }
+// Mods' code plugins (an exefs/subsdkN: exlaunch mods such as Compass for Scarlet / Violet): loaded when the setup screen has rewritten it for this phone
+//   (setup_game.py --mod-plugins: <mod>/exefs/.dm/subsdkN.patched.bin and the rest, and subsdkN.src = the source's size and time in ms when it was rewritten).
+//   One that is not rewritten yet, or changed since, is left out and said. DM_PLUGINS for main.c; env.txt DM_MOD_PLUGINS=0 leaves them all out
+static void mods_plugins(const char *mods) {
+    const char *off = getenv("DM_MOD_PLUGINS"); if (off && !strcmp(off, "0")) return;
+    char list[4096] = ""; size_t ll = 0; int n = 0;
+    struct dirent **ents = NULL; int ne = scandir(mods, &ents, NULL, alphasort);
+    for (int k = 0; k < ne; k++) { const char *nm = ents[k]->d_name; char ex[1200];
+        if (nm[0] == '.' || nm[0] == '-' || !strcmp(nm, "romfs")) { free(ents[k]); continue; }
+        snprintf(ex, sizeof ex, "%s/%s/exefs", mods, nm);
+        for (int s9 = 0; s9 <= 9; s9++) { char src[1300], pb[1400], stp[1400], want[64] = "", have[64] = ""; struct stat st, sp;
+            snprintf(src, sizeof src, "%s/subsdk%d", ex, s9); if (stat(src, &st) || !S_ISREG(st.st_mode)) continue;
+            snprintf(pb, sizeof pb, "%s/.dm/subsdk%d.patched.bin", ex, s9); snprintf(stp, sizeof stp, "%s/.dm/subsdk%d.src", ex, s9);
+            snprintf(want, sizeof want, "%lld %lld", (long long)st.st_size, (long long)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000);
+            FILE *f = fopen(stp, "r"); if (f) { if (!fgets(have, sizeof have, f)) have[0] = 0; fclose(f); have[strcspn(have, "\r\n")] = 0; }
+            if (stat(pb, &sp) || strcmp(want, have)) { fprintf(stderr, "boot: [RED] mod %s: its code plugin subsdk%d is not prepared for this phone yet (the setup screen prepares it before the game starts): left out\n", nm, s9); continue; }
+            if (ll + strlen(ex) + 20 >= sizeof list) continue;
+            ll += snprintf(list + ll, sizeof list - ll, "%s%s/.dm/subsdk%d", ll ? ":" : "", ex, s9); n++;
+            fprintf(stderr, "boot: mod %s: code plugin subsdk%d (exlaunch)\n", nm, s9); }
+        free(ents[k]); }
+    free(ents);
+    if (n) setenv("DM_PLUGINS", list, 1);
+}
 static void mods_romfs(const char *mods) {
     if (getenv("DM_ROMFS_OVERLAY")) return;   // env.txt chose
     struct stat st; char d[1200];
@@ -2067,6 +2090,7 @@ static void host_start(void) {
     snprintf(p, sizeof p, "%s/mods", g_files); mkdir(p, 0770);   // made by the app itself, so it can read what is put there (a folder another user made, adb's for one, it cannot)
     boot_guard(p);   // (before the mods are read: a crash with mods switches them off)
     mods_romfs(p);
+    mods_plugins(p);
     lowspec();   // Legends: Arceus's "Lower specs" (DM_LOWSPEC): its RomFS files first in the overlay (after the mods: mods_romfs takes a set DM_ROMFS_OVERLAY for env.txt's choice)
     style_fx();   // Legends: Arceus's "Style move effects" (off unless DM_ARC_STYLE_FX=1): the No More Styles start effects first in the overlay
     draw_distance();   // Legends: Arceus's "Draw distance" (DM_ARC_DRAW): the player's own config files with the distances changed, first in the overlay
@@ -2079,6 +2103,7 @@ static void host_start(void) {
     SETG("DM_ROMFS", "RomFS"); SETG("DM_SPV_DIR", "vk"); SETG("DM_NVN_SHMAP", "shader_map.tsv"); SETG("DM_FONT_DIR", "font");
     // the chosen player's save (choose_profile: Player 1's is <files>/save as always); env.txt's DM_SAVE still wins
     snprintf(p, sizeof p, "%s/save", g_prof); setenv("DM_SAVE", p, 0); SETP("DM_TEMP", "temp");
+    SETP("DM_SDCARD", "sdcard");   // the debug SD card mod plugins mount (hle_fs.c MountSdCardForDebug: their logs and settings)
     fprintf(stderr, "boot: player %s: save in %s\n", g_prof_id, g_prof);
     // the game's account nickname (hle_account.c DM_NICK) is the player's name, cut to its 32 bytes at a whole character; an unchanged Player 1 stays "Player", as before
     if (g_prof_name[0] && (strcmp(g_prof_id, "1") || strcmp(g_prof_name, "Player 1"))) {

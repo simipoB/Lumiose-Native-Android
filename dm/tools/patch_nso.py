@@ -652,15 +652,52 @@ def rd(o, enc):
     if app == 0x10: v += o
     if app == 0x30: v += ehs
     return v, sz
-_, penc, cenc, tenc = IMG[ehs:ehs + 4]
-o = ehs + 4
-_, s = rd(o, penc); o += s
-nfde, s = rd(o, cenc); o += s
+def uleb(o):
+    v = sh = 0
+    while True:
+        b = IMG[o]; o += 1; v |= (b & 0x7F) << sh; sh += 7
+        if not b & 0x80: return v, o
+def eh_frame_starts(o):
+    """exlaunch plugins (Compass's subsdk9 for Scarlet / Violet): MOD0's eh_frame_hdr field points at .eh_frame itself (a CIE: length, id 0, version 1, "zR").
+    The function starts come from the FDEs then: each CIE's 'R' augmentation gives its FDEs' pc_begin encoding"""
+    out, encs = set(), {}
+    while o + 8 <= len(IMG):
+        ln = struct.unpack_from('<I', IMG, o)[0]
+        if ln == 0 or ln == 0xFFFFFFFF: break
+        body, nxt = o + 4, o + 4 + ln
+        cid = struct.unpack_from('<I', IMG, body)[0]
+        if cid == 0:   # CIE
+            p = body + 5; aug = bytes(IMG[p:IMG.index(0, p)]); p += len(aug) + 1
+            _, p = uleb(p); _, p = uleb(p)   # code / data alignment (the data one is signed; only skipped)
+            p += 1                           # return address register (version 1: a byte)
+            enc = 0
+            if aug.startswith(b'z'):
+                _, p = uleb(p)
+                for ch in aug[1:]:
+                    if ch == ord('R'): enc = IMG[p]; p += 1
+                    elif ch == ord('L'): p += 1
+                    elif ch == ord('P'): pe = IMG[p]; p += 1; p += {0x3: 4, 0xB: 4, 0x4: 8, 0xC: 8, 0x0: 8}[pe & 0xF]
+                    else: break
+            encs[o] = enc
+        else:          # FDE: the CIE pointer counts back from its own field
+            enc = encs.get(body - cid, 0x1B)
+            a, _ = rd(body + 4, enc if enc & 0xF else enc | 0x4)
+            out.add(a & 0xFFFFFFFFFFFFFFFF)
+        o = nxt
+    return out
 starts = set()
-for _ in range(nfde):
-    a, s = rd(o, tenc); o += s
-    _, s = rd(o, tenc); o += s
-    starts.add(a)
+if IMG[ehs] == 1:
+    _, penc, cenc, tenc = IMG[ehs:ehs + 4]
+    o = ehs + 4
+    _, s = rd(o, penc); o += s
+    nfde, s = rd(o, cenc); o += s
+    for _ in range(nfde):
+        a, s = rd(o, tenc); o += s
+        _, s = rd(o, tenc); o += s
+        starts.add(a)
+else:
+    starts = eh_frame_starts(ehs)
+    print(f'eh_frame_hdr: MOD0 points at .eh_frame (an exlaunch plugin): {len(starts)} function starts from its FDEs', file=sys.stderr)
 starts = sorted(x for x in starts if x < TEXT_END)
 
 # ---- Linear scan to find all rewrite points (not relying on register read/write reports) ----

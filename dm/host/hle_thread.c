@@ -1195,6 +1195,15 @@ void hle_signal_system_event(void *ev) {   // An unbound one is bound on the spo
         hle_bind_system_event(ev, 0);   // guest code (SVCs take G): outside the lock
     }
 }
+int hle_signal_bound_system_event(void *ev) {   // As hle_signal_system_event, but an unbound one is left alone (any thread): for an event the game may have destroyed already,
+    //   where binding on the spot would put a kernel event over dead memory (and the game's next CreateSystemEvent there would be skipped as already bound)
+    pthread_mutex_lock(&G);
+    pthread_mutex_lock(&g_se_lock); uint32_t wh = se_find(ev); pthread_mutex_unlock(&g_se_lock);
+    event_t *e = wh ? h_get(wh, O_EVENT_W) : NULL;
+    if (e) { e->signaled = 1; wake_sync_waiters(e); }
+    pthread_mutex_unlock(&G);
+    return e != NULL;
+}
 void hle_clear_system_event(void *ev) {   // Clear a bound service-layer SystemEvent (any thread), as the service does when its condition ends; an unbound one has nothing to clear
     pthread_mutex_lock(&G);
     pthread_mutex_lock(&g_se_lock); uint32_t wh = se_find(ev); pthread_mutex_unlock(&g_se_lock);

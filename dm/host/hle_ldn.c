@@ -36,7 +36,7 @@ static const char MAGIC[8] = "PKLDN1\0";
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_state, g_reason, g_node = -1, g_beacon = -1, g_listen = -1, g_host = -1, g_member[MAXN];
 static uint8_t g_ni[NI_SIZE], g_sec[0x44];   // the network (as the game reads it), the host's SecurityConfig
-static void *g_ev; static uint32_t g_ip, g_mask; static pthread_t g_th; static int g_th_on;
+static void *_Atomic g_ev; static uint32_t g_ip, g_mask; static pthread_t g_th; static int g_th_on;
 // the room server (hle_relay.c): the virtual network's sockets, the members by virtual address and port
 int relay_start(void); int relay_active(void); uint32_t relay_vip(void); void relay_on_left(void (*fn)(uint32_t));
 int relay_bind(int fd, const struct sockaddr_in *a); long relay_sendto(int fd, const void *b, unsigned long n, const struct sockaddr_in *to);
@@ -46,7 +46,8 @@ static long vsend(int fd, const void *b, size_t n, uint32_t ip, uint16_t port) {
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip) }; return relay_sendto(fd, b, n, &to); }
 
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static void ev(void) { if (g_ev) hle_signal_system_event(g_ev); }
+static void ev(void) { void *e = g_ev; if (e) hle_signal_bound_system_event(e); }   // (none between Finalize and the next AttachStateChangeEvent: h_ldn_Fini; never bound here,
+                                                                                     //   only by AttachStateChangeEvent: the game may have destroyed it already)
 int dm_cheats_enabled(void);   // cheats.c
 static int mods_on(void) { const char *m = getenv("DM_MODS_ACTIVE"); return (m && atoi(m) > 0) || dm_cheats_enabled() > 0; }   // (cheats count as mods)
 static int family(uint64_t a, uint64_t b) {   // the same game, or Sword with Shield (their local play is one)
@@ -224,7 +225,9 @@ HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi (of
     pthread_mutex_unlock(&g_mu); return r;
 }
 int dm_ldn_in_session(void) { int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (cheats.c: no cheats while playing with others)
-HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) { pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_NONE; pthread_mutex_unlock(&g_mu); }
+HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) {   // the state event goes with the session (as the service: after Finalize nothing signals it); the game attaches one again after its next Initialize. Signalling the
+    //   old one there (Initialize's state change) bound a new kernel event over memory the game had destroyed or reused: Sword / Shield aborted in TryWaitSystemEvent (12-17)
+    g_ev = NULL; pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_NONE; pthread_mutex_unlock(&g_mu); }
 HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless state", int, h_ldn_State, void) { return g_state; }
 HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local wireless state event: fires on every change", void, h_ldn_Attach, void *e) { hle_bind_system_event(e, 0); g_ev = e; }
 HLE_FORCE("_ZN2nn3ldn19GetDisconnectReasonEv", "local wireless: why the last network ended", int, h_ldn_DiscReason, void) { return g_reason; }

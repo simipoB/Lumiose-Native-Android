@@ -323,6 +323,7 @@ def main():
                     'no dump and no keys, for an app version whose shader translation changed')
     ap.add_argument('--scratch', help='the folder for the shader steps\' many small files (the scan\'s packages, the translation, its cache, the reflection, the raw pack): the app\'s private storage, where a file costs a fraction of what it does in shared storage (#262: 10,000 small files written in 0.5 s there, 26 s in /sdcard); default --work')
     ap.add_argument('--installed', help='the folder of an installed app\'s APKs that already hold this game (assets/game: RomFS and the rewritten code; the Legends: Arceus app built on a PC): set up from them instead of a dump')
+    ap.add_argument('--mod-plugins', help="the mods folder: each mod's exefs/subsdkN (an exlaunch code plugin) rewritten for this phone into <mod>/exefs/.dm (android_main.c mods_plugins)")
     ap.add_argument('--tex-prefill', action='store_true', help='only convert the textures for a GPU without BC (tex_prefill) for the game set up in --out')
     ap.add_argument('--flat-normals', action='store_true', help='only make the profile\'s flat normal maps (flat_normals: Legends: Arceus "No reflections") for the game set up in --out')
     ap.add_argument('--resume', action='store_true', help='go on from the shader translation when an earlier run of this setup got that far (resume.json in --work)')
@@ -333,6 +334,7 @@ def main():
     a = ap.parse_args()
     if a.hires_only or a.hires_undo: return hires(a, undo=a.hires_undo)
     if a.mod_shaders is not None: return mod_shaders(a)
+    if a.mod_plugins is not None: return mod_plugins(a)
     if a.flat_normals: return flat_normals(a)
     if a.tex_prefill:
         try: return tex_prefill(a)
@@ -925,6 +927,42 @@ def trinity_index(a, roots, log):
     mods = os.path.realpath(os.path.join(a.out, 'mods'))
     open(os.path.join(idx, 'roots.txt'), 'w').write(''.join(('.' if os.path.realpath(os.path.dirname(r)) == mods else os.path.basename(os.path.dirname(r))) + '\n' for r in roots))
     log.write(f'trinity index: {moved} of {len(rels)} mod file(s) taken out of the pack (the rest are new files)\n')
+
+def mod_plugins(a):
+    # Mods with a code plugin (exefs/subsdk0..9, exlaunch: Compass for Scarlet / Violet): rewritten like the game's own modules (patch_nso.py, Android target) into
+    #   <mod>/exefs/.dm, then <name>.src written last with the source's size and time (ms): android_main.c loads a plugin only while that still matches. One that fails
+    #   is said and left out; the others still go
+    log = open(os.path.join(a.work, 'setup.log'), 'a', buffering=1); py = sys.executable
+    env = dict(os.environ, PYTHONUNBUFFERED='1', DM_PATCH_TARGET='android')
+    log.write(f'== {time.strftime("%H:%M:%S")} mod code plugins in {a.mod_plugins}\n')
+    todo, failed = [], []
+    for nm in sorted(os.listdir(a.mod_plugins)) if os.path.isdir(a.mod_plugins) else []:
+        ex = os.path.join(a.mod_plugins, nm, 'exefs')
+        if nm.startswith(('.', '-')) or nm == 'romfs' or not os.path.isdir(ex): continue
+        for k in range(10):
+            src = os.path.join(ex, f'subsdk{k}')
+            if not os.path.isfile(src): continue
+            st = os.stat(src); stamp = f'{st.st_size} {st.st_mtime_ns // 1000000}'; out = os.path.join(ex, '.dm')
+            try: have = open(os.path.join(out, f'subsdk{k}.src')).read().strip()
+            except OSError: have = ''
+            if have != stamp or not os.path.isfile(os.path.join(out, f'subsdk{k}.patched.bin')): todo.append((nm, k, src, out, stamp))
+    print(f'STEP 1/1 prepare {len(todo)} mod code plugin(s)', flush=True)
+    for i, (nm, k, src, out, stamp) in enumerate(todo):
+        tmp = out + '.tmp'; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+        log.write(f'$ patch_nso.py {src} subsdk{k}\n')
+        r = subprocess.run([py, os.path.join(DM, 'tools/patch_nso.py'), src, tmp, f'subsdk{k}'], stdout=log, stderr=subprocess.STDOUT, env=env)
+        if r.returncode or not os.path.isfile(os.path.join(tmp, f'subsdk{k}.patched.bin')):
+            failed.append(f'{nm}/subsdk{k}'); shutil.rmtree(tmp, ignore_errors=True); continue
+        os.makedirs(out, exist_ok=True)
+        try: os.remove(os.path.join(out, f'subsdk{k}.src'))
+        except FileNotFoundError: pass
+        for f in os.listdir(tmp):
+            if f.startswith(f'subsdk{k}.'): shutil.move(os.path.join(tmp, f), os.path.join(out, f))
+        shutil.rmtree(tmp, ignore_errors=True)
+        open(os.path.join(out, f'subsdk{k}.src'), 'w').write(stamp + '\n')
+        print(f'PROGRESS {i + 1}/{len(todo)}', flush=True)
+    if failed: raise RuntimeError('could not prepare ' + ', '.join(failed) + f': see {log.name}')
+    print('DONE', flush=True)
 
 def mod_shaders(a):
     # Mods with shaders of their own (a changed .bfsha, a new effect): the game would hand the engine shaders the pack lacks, which then draw nothing until a capture
