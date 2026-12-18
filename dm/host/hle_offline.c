@@ -28,8 +28,17 @@ HLE_FORCE("_ZN2nn3ssl14BuiltInManager22GetBuiltInCertificatesEPPNS0_26BuiltInCer
           void **out, uint8_t *buf, unsigned bn, void *ids, unsigned n) { (void)buf; (void)bn; (void)ids; (void)n; if (out) *out = NULL; return RES_FAIL; }
 
 // ---------- nifm / nsd: offline ----------
-HLE_FORCE("_ZN2nn4nifm19SetLocalNetworkModeEb", "offline: the local network mode switch is ignored", void, h_nifm_LocalMode, unsigned on) { (void)on; }
-HLE_FORCE("_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", "offline: the network request is not submitted (returns at once, IsNetworkAvailable is always false)", void, h_nifm_SubmitWait, void) {}
+// Local mode: local communication (ldn) needs no internet. While the game has local mode on and local play is enabled (hle_ldn.c dm_ldn_wanted), its network
+//   request counts as accepted: IsNetworkAvailable reads true (hle_net.c). Sword and Shield's Y-Comm turns local mode on, then checks IsNetworkAvailable
+//   and fails into error 2618-0006 when it is false. Internet features stay offline: with local mode off (the default) the network stays unavailable.
+static int g_nifm_local;
+int dm_ldn_wanted(void);
+int dm_nifm_local_up(void) { return __atomic_load_n(&g_nifm_local, __ATOMIC_ACQUIRE) && dm_ldn_wanted(); }
+HLE_FORCE("_ZN2nn4nifm19SetLocalNetworkModeEb", "local mode: with local play on, the local network counts as available (no internet)", void, h_nifm_LocalMode, unsigned on) {
+    int v = (on & 0xFF) != 0;
+    static int said; if (__atomic_exchange_n(&g_nifm_local, v, __ATOMIC_ACQ_REL) != v || !said++) LOG("[ldn] nifm local network mode %s%s", v ? "on" : "off", v && !dm_ldn_wanted() ? " (local play is off: the network stays unavailable)" : "");
+}
+HLE_FORCE("_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", "offline: the network request is not submitted (returns at once; IsNetworkAvailable is false outside local mode)", void, h_nifm_SubmitWait, void) {}
 HLE_FORCE("_ZN2nn4nifm22GetCurrentIpConfigInfoEP7in_addrS2_S2_S2_S2_", "offline: no IP configuration", Result, h_nifm_IpCfg, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d, uint32_t *e) {
     uint32_t *p[5] = {a, b, c, d, e}; for (int i = 0; i < 5; i++) if (p[i]) *p[i] = 0; return RES_FAIL;
 }
@@ -48,8 +57,8 @@ HLE_FORCE("_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS
 HLE_FORCE("_ZN2nn7friends27CheckFriendListAvailabilityEPbRKNS_7account3UidE", "friend list unavailable (cut)", Result, h_fr_ListAvail, uint8_t *out, const void *uid) { (void)uid; *out = 0; return RES_OK; }
 HLE_FORCE("_ZN2nn7friends25EnsureFriendListAvailableEPNS0_12AsyncContextERKNS_7account3UidE", "friend list (cut): the request fails at once", Result, h_fr_ListEnsure, void *ctx, const void *uid) { (void)ctx; (void)uid; return RES_FAIL; }
 HLE_FORCE("_ZN2nn7friends12AsyncContext7HasDoneEPb", "async context: always done", Result, h_fr_AcHasDone, void *self, uint8_t *done) { (void)self; *done = 1; return RES_OK; }
-HLE_FORCE("_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameESA_", "play history is not registered (cut)",
-          Result, h_fr_PlayHist2, const void *uid, const void *key, const void *a, const void *b) { (void)uid; (void)key; (void)a; (void)b; return RES_FAIL; }
+HLE_FORCE("_ZN2nn7friends14AddPlayHistoryERKNS_7account3UidERKNS0_26PlayHistoryRegistrationKeyERKNS0_15InAppScreenNameESA_", "play history is accepted and kept nowhere",
+          Result, h_fr_PlayHist2, const void *uid, const void *key, const void *a, const void *b) { (void)uid; (void)key; (void)a; (void)b; return RES_OK; }
 
 // ---------- ngc: newer SDK overloads (with bool). Always judged as no profanity ----------
 HLE_FORCE("_ZN2nn3ngc15ProfanityFilter10InitializeEPvmb", "profanity filter init; the host has no word list", Result, h_ngc_Init3, void *self, void *work, uint64_t sz, unsigned check) { (void)self; (void)work; (void)sz; (void)check; return RES_OK; }

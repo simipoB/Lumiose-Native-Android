@@ -119,6 +119,7 @@ static void init_once(void) {
 static int vk_fallback(const char *why, VkResult r) {
     if (!g_vk_custom) return 0;
     NLOG("[RED] the chosen Vulkan driver %s %s (%d): the phone's own driver is used (Settings: graphics driver)", getenv("DM_VK_DRIVER"), why, (int)r);
+    { char t[300]; snprintf(t, sizeof t, "the driver package %s (%d): the system driver is used", why, (int)r); vkdrv_not_loaded(t); }   // (the player told, the next starts kept off it)
     if (N.inst) { PFN_vkDestroyInstance di = (PFN_vkDestroyInstance)nrv.vkGetInstanceProcAddr(N.inst, "vkDestroyInstance"); if (di) di(N.inst, NULL); }
     N.inst = VK_NULL_HANDLE; memset(&nrv, 0, sizeof nrv); unsetenv("DM_VK_DRIVER"); g_vk_custom = 0;   // (the package stays loaded: closing a driver is not safe)
     init_dev();
@@ -277,6 +278,14 @@ static void init_dev(void) {
     if (!nrv.vkCmdBeginRendering) { nrv.vkCmdBeginRendering = (PFN_vkCmdBeginRendering)nrv.vkGetDeviceProcAddr(N.dev, "vkCmdBeginRenderingKHR"); nrv.vkCmdEndRendering = (PFN_vkCmdEndRendering)nrv.vkGetDeviceProcAddr(N.dev, "vkCmdEndRenderingKHR"); }
     if (N.dynren && (!nrv.vkCmdBeginRendering || !nrv.vkCmdEndRendering)) { NLOG("[RED] dynamic rendering on, but the driver gave no vkCmdBeginRendering: render passes for every pass"); N.dynren = 0; }   // (#179: never a call through NULL)
     nrv.vkGetDeviceQueue(N.dev, N.qf, 0, &N.q); N.qpres = N.q;
+    // a driver package that libadrenotools did not load (it hands over the phone's own driver without a word) or that is not the package's kind: said, and this start
+    //   goes on as one on the phone's own driver (vk_driver_open.h vkdrv_pkg_wrong / vkdrv_not_loaded, as the older engine's pkg_check). Always logged with a package
+    if (g_vk_custom) { const char *lib = NULL, *wrong = vkdrv_pkg_wrong((const void *)nrv.vkCreateGraphicsPipelines, nr_driver_id(), &lib);
+        NLOG("driver package %s: its functions come from %s (%s); %s, vendor %#x, driver ID %d, version %#x", getenv("DM_VK_DRIVER"), lib ? lib : "(unknown)",
+             wrong ? wrong : "the package answers", N.props.deviceName, N.props.vendorID, nr_driver_id(), N.props.driverVersion);
+        if (wrong) { char t[1400]; snprintf(t, sizeof t, "the driver package did not load (%s: %s): the system driver is used (%s, driver ID %d, version %#x)", getenv("DM_VK_DRIVER"), wrong,
+                                            N.props.deviceName, nr_driver_id(), N.props.driverVersion);
+            NLOG("[RED] %s", t); g_vk_custom = 0; vkdrv_not_loaded(t); { extern void nr_quirk_stock(void); nr_quirk_stock(); } } }
     if (two_q) nrv.vkGetDeviceQueue(N.dev, N.qf, 1, &N.qpres);
     NLOG("presents: %s", N.qpres != N.q ? "a queue of their own" : qp[N.qf].queueCount < 2 ? "the one queue (the family has one)" : mali_q ? "the one queue (not Adreno: Mali and Xclipse fail presents on a second queue, #439, Arceus #199; DM_NR_PRESENT_QUEUE=1: two)" : "the one queue (DM_NR_PRESENT_QUEUE=0)");
     if (N.maxpush && !nrv.vkGetPhysicalDeviceProperties2) N.maxpush = 0;   // (no properties 2: its limit can not be read, so no push descriptors)

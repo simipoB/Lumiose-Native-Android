@@ -3,12 +3,14 @@
 #include "hle.h"
 
 HLE_FORCE("_ZN2nn6socket10InitializeERKNS0_6ConfigE", "connects to the bsd socket service; offline, creates no session (cut)", Result, h_socket_Initialize, const void *cfg) { (void)cfg; return RES_OK; }
-HLE_FORCE("_ZN2nn4nifm10InitializeEv", "connects to the nifm network management service; offline (cut)", Result, h_nifm_Initialize, void) { return RES_OK; }
+HLE_FORCE("_ZN2nn4nifm10InitializeEv", "connects to the nifm network management service; offline (cut)", Result, h_nifm_Initialize, void) { static int n; if (n < 8 && ++n) LOG("[ldn] nifm: the game starts a network request (Initialize, call %d)", n); return RES_OK; }
 HLE_FORCE("_ZN2nn4nifm20SubmitNetworkRequestEv", "offline: the network request is not submitted", void, h_nifm_Submit, void) {}
 HLE_FORCE("_ZN2nn4nifm20CancelNetworkRequestEv", "offline: no request to cancel", void, h_nifm_Cancel, void) {}
 HLE_FORCE("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", "offline: the request is not on hold", int, h_nifm_OnHold, void) { return 0; }
-HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "offline: the network is always unavailable", int, h_nifm_Available, void) { return 0; }
-HLE_FORCE("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", "offline: reports failure, shows no system network screen", Result, h_nifm_HandleErr, void) { return RES_FAIL; }
+int dm_nifm_local_up(void);   // hle_offline.c: the game's local mode is on and local play is enabled
+HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "offline: the network is unavailable, except in local mode with local play on (hle_offline.c)", int, h_nifm_Available, void) {
+    int up = dm_nifm_local_up(); static int said; if (!said++) LOG("[ldn] nifm: the game asks whether the network is available: %s", up ? "yes (local mode, local play on)" : "no"); return up; }
+HLE_FORCE("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", "offline: reports failure (success in local mode with local play on), shows no system network screen", Result, h_nifm_HandleErr, void) { return dm_nifm_local_up() ? RES_OK : RES_FAIL; }
 HLE_FORCE("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEPNS_6socket6InAddrE", "offline: no IP", Result, h_nifm_GetIp, uint32_t *a) { if (a) *a = 0; return RES_FAIL; }
 HLE_FORCE("_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", "offline: no proxy setting", Result, h_nifm_GetProxy, void *p) { (void)p; return RES_FAIL; }
 HLE_FORCE("nnsslInitialize", "connects to the ssl service; the network library's global init needs it to succeed, offline creates no session (cut)", Result, h_ssl_Initialize, void) { return RES_OK; }
@@ -28,12 +30,10 @@ HLE_FORCE("nnsslFinalize", "pairs with nnsslInitialize (cut)", Result, h_ssl_Fin
 #include <sys/socket.h>
 #include <unistd.h>
 static __thread int t_skerr;
-static int bsd_errno(int e) {   // Linux → FreeBSD
-    switch (e) { case EAGAIN: return 35; case EINPROGRESS: return 36; case EALREADY: return 37; case ENOTSOCK: return 38; case EDESTADDRREQ: return 39; case EMSGSIZE: return 40;
-        case EPROTOTYPE: return 41; case ENOPROTOOPT: return 42; case EPROTONOSUPPORT: return 43; case EOPNOTSUPP: return 45; case EAFNOSUPPORT: return 47; case EADDRINUSE: return 48;
-        case EADDRNOTAVAIL: return 49; case ENETDOWN: return 50; case ENETUNREACH: return 51; case ECONNABORTED: return 53; case ECONNRESET: return 54; case ENOBUFS: return 55;
-        case EISCONN: return 56; case ENOTCONN: return 57; case ETIMEDOUT: return 60; case ECONNREFUSED: return 61; case EHOSTUNREACH: return 65; default: return e; }
-}
+// The Switch's socket library reports Linux errno numbers (EAGAIN 11, ECONNRESET 104, EINPROGRESS 115), the phone's own: no
+// translation. (Pia maps them to its results: a FreeBSD number such as 35 for EAGAIN was "unknown socket error" 0x10c08 to it,
+// which stopped its receive thread at the first empty read and failed every local session with 2618-0006.)
+static int bsd_errno(int e) { return e; }
 static int sk_err(void) { t_skerr = bsd_errno(errno); return -1; }
 static int sk_ret(long r) { if (r < 0) return sk_err(); t_skerr = 0; return (int)r; }
 // FreeBSD sockaddr_in: u8 len, u8 family, u16 port, u32 address (network order), 8 zero bytes
@@ -62,10 +62,17 @@ __attribute__((weak)) long relay_recvfrom(int fd, void *b, unsigned long n, int 
 __attribute__((weak)) int relay_bind(int fd, const struct sockaddr_in *a);
 __attribute__((weak)) void relay_close(int fd);
 __attribute__((weak)) int relay_sockname(int fd, struct sockaddr_in *a);
+// local play's virtual network (hle_zald.c, ZA Recomp's protocol: 10.114.0.x); -2: not one of its sockets / addresses
+__attribute__((weak)) int zald_bind(int fd, const struct sockaddr_in *a);
+__attribute__((weak)) long zald_sendto(int fd, const void *b, unsigned long n, const struct sockaddr_in *to);
+__attribute__((weak)) long zald_recvfrom(int fd, void *b, unsigned long n, int flags, struct sockaddr_in *from);
+__attribute__((weak)) void zald_close(int fd);
+__attribute__((weak)) int zald_sockname(int fd, struct sockaddr_in *a);
 
-static int sk_socket(int dom, int type, int proto) { if (dom != 2) { t_skerr = 47; return -1; } return sk_ret(socket(AF_INET, type & 0xf, proto)); }
+static int sk_socket(int dom, int type, int proto) { if (dom != 2) { t_skerr = EAFNOSUPPORT; return -1; } return sk_ret(socket(AF_INET, type & 0xf, proto)); }
 static int sk_bind(int s, const uint8_t *a, unsigned n) {
     struct sockaddr_in h; if (!to_host(a, n, &h)) return sk_err();
+    if (zald_bind) { int r = zald_bind(s, &h); if (r != -2) return r < 0 ? sk_err() : sk_ret(0); }
     if (relay_owns && relay_bind && relay_owns(h.sin_addr.s_addr)) { int r = relay_bind(s, &h); return r < 0 ? sk_err() : sk_ret(0); }   // the virtual address: the phone binds any address
     return sk_ret(bind(s, (struct sockaddr *)&h, sizeof h));
 }
@@ -73,18 +80,21 @@ static int sk_connect(int s, const uint8_t *a, unsigned n) { struct sockaddr_in 
 static int sk_accept(int s, uint8_t *a, unsigned *n) { struct sockaddr_in h; socklen_t l = sizeof h; int r = accept(s, (struct sockaddr *)&h, &l); if (r >= 0) from_host(&h, a, n); return sk_ret(r); }
 static int sk_name(int s, uint8_t *a, unsigned *n, int peer) {
     struct sockaddr_in h; socklen_t l = sizeof h;
+    if (!peer && zald_sockname && zald_sockname(s, &h)) { from_host(&h, a, n); return sk_ret(0); }
     if (!peer && relay_sockname && relay_sockname(s, &h)) { from_host(&h, a, n); return sk_ret(0); }
     int r = peer ? getpeername(s, (struct sockaddr *)&h, &l) : getsockname(s, (struct sockaddr *)&h, &l); if (r == 0) from_host(&h, a, n); return sk_ret(r);
 }
-static int sk_close(int s) { if (relay_close) relay_close(s); return sk_ret(close(s)); }
+static int sk_close(int s) { if (zald_close) zald_close(s); if (relay_close) relay_close(s); return sk_ret(close(s)); }
 static long sk_recvfrom(int s, void *b, unsigned long n, int f, uint8_t *a, unsigned *al) {
     struct sockaddr_in h; socklen_t l = sizeof h; long r;
+    if (zald_recvfrom && (r = zald_recvfrom(s, b, n, msg_flags(f), &h)) != -2) { if (r >= 0) from_host(&h, a, al); return r < 0 ? sk_err() : sk_ret(r); }
     if (relay_recvfrom && (r = relay_recvfrom(s, b, n, msg_flags(f), &h)) != -2) { if (r >= 0) from_host(&h, a, al); return r < 0 ? sk_err() : sk_ret(r); }   // (-2: not a relayed socket)
     r = recvfrom(s, b, n, msg_flags(f), (struct sockaddr *)&h, &l); if (r >= 0 && a) from_host(&h, a, al); return r < 0 ? sk_err() : (t_skerr = 0, r);
 }
 static long sk_sendto(int s, const void *b, unsigned long n, int f, const uint8_t *a, unsigned al) {
     if (!a) { long r = send(s, b, n, msg_flags(f)); return r < 0 ? sk_err() : (t_skerr = 0, r); }
     struct sockaddr_in h; if (!to_host(a, al, &h)) return sk_err();
+    if (zald_sendto) { long r = zald_sendto(s, b, n, &h); if (r != -2) return r < 0 ? sk_err() : (t_skerr = 0, r); }
     if (relay_owns && relay_sendto && relay_owns(h.sin_addr.s_addr)) { long r = relay_sendto(s, b, n, &h); return r < 0 ? sk_err() : (t_skerr = 0, r); }
     long r = sendto(s, b, n, msg_flags(f), (struct sockaddr *)&h, sizeof h); return r < 0 ? sk_err() : (t_skerr = 0, r);
 }
@@ -101,8 +111,9 @@ static int sk_getopt(int s, int l, int o, void *v, unsigned *n) {
     return sk_ret(r);
 }
 static int sk_fcntl(int s, int cmd, int arg) {
-    if (cmd == 3) { int fl = (fcntl)(s, F_GETFL); return fl < 0 ? sk_err() : (t_skerr = 0, fl & O_NONBLOCK ? 0x4 : 0); }     // F_GETFL: FreeBSD's O_NONBLOCK is 0x4
-    if (cmd == 4) { int fl = (fcntl)(s, F_GETFL); return sk_ret((fcntl)(s, F_SETFL, arg & 0x4 ? fl | O_NONBLOCK : fl & ~O_NONBLOCK)); }
+    // the Switch's O_NONBLOCK is 0x800 (the games OR it into F_GETFL's answer); 0x4 is still taken as it too
+    if (cmd == 3) { int fl = (fcntl)(s, F_GETFL); return fl < 0 ? sk_err() : (t_skerr = 0, fl & O_NONBLOCK ? 0x800 : 0); }
+    if (cmd == 4) { int fl = (fcntl)(s, F_GETFL); return sk_ret((fcntl)(s, F_SETFL, arg & 0x804 ? fl | O_NONBLOCK : fl & ~O_NONBLOCK)); }
     t_skerr = 0; return 0;
 }
 static int sk_poll(struct pollfd *f, unsigned long n, int t) { return sk_ret(poll(f, (nfds_t)n, t)); }   // (struct pollfd and its bits are the same)
@@ -144,6 +155,17 @@ SKI("_ZN2nn6socket4RecvEiPvmi", h_sk_Recv2, long, A2(int s, void *b, unsigned lo
 SKI("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj", h_sk_RecvFrom2, long, A2(int s, void *b, unsigned long n, int f, uint8_t *a, unsigned *al), sk_recvfrom(s, b, n, f, a, al))
 SKI("_ZN2nn6socket4SendEiPKvmi", h_sk_Send2, long, A2(int s, const void *b, unsigned long n, int f), sk_send(s, b, n, f))
 SKI("_ZN2nn6socket6SendToEiPKvmiPK8sockaddrj", h_sk_SendTo2, long, A2(int s, const void *b, unsigned long n, int f, const uint8_t *a, unsigned al), sk_sendto(s, b, n, f, a, al))
+// eventfd: the game's session library (Pia: trades, battles) wakes its socket Poll with one. Scarlet / Violet, Legends: Arceus and Z-A import nn::socket::EventFd,
+//   whose SDK code asks the bsd service, which isn't there: it failed. The phone's own eventfd, polled with the game's sockets. Flags: 1 semaphore, non-blocking
+//   (FreeBSD's O_NONBLOCK 4; 0x800 as ZA Recomp reads it)
+#include <sys/eventfd.h>
+HLE_FORCE("_ZN2nn6socket7EventFdEmNS0_12EventFdFlagsE", "eventfd on the phone's own", int, h_sk_EventFd, uint64_t init, int flags) {
+    int fl = EFD_CLOEXEC; if (flags & 1) fl |= EFD_SEMAPHORE; if (flags & (4 | 0x800)) fl |= EFD_NONBLOCK;
+    int fd = eventfd((unsigned)init, fl); { static int said; if (!said++) LOG("[net] eventfd for the game: %d (flags %#x)", fd, flags); } return sk_ret(fd); }
+HLE_FORCE("_ZN2nn6socket11EventFdReadEiPm", "eventfd on the phone's own", int, h_sk_EventFdRead, int fd, uint64_t *v) {
+    eventfd_t x = 0; if (eventfd_read(fd, &x)) return sk_err(); if (v) *v = x; t_skerr = 0; return 0; }
+HLE_FORCE("_ZN2nn6socket12EventFdWriteEim", "eventfd on the phone's own", int, h_sk_EventFdWrite, int fd, uint64_t v) {
+    if (eventfd_write(fd, (eventfd_t)v)) return sk_err(); t_skerr = 0; return 0; }
 HLE_FORCE("_ZN2nn6socket8FinalizeEv", "socket library finalize: nothing to release", Result, h_sk_Finalize, void) { return RES_OK; }
 HLE_FORCE("_ZN2nn6socket12GetLastErrnoEv", "socket error code kept by the host", int, h_sk_GetLastErrno, void) { return t_skerr; }
 HLE_FORCE("_ZN2nn6socket12GetLastErrorEv", "socket error code kept by the host", int, h_sk_GetLastError, void) { return t_skerr; }
@@ -152,9 +174,9 @@ HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", "name resolu
 HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", "name resolution (off): EAI_FAIL", int, h_sk_GetAddrInfo2, const char *h, const char *s, const void *hint, void **res) { (void)h; (void)s; (void)hint; if (res) *res = NULL; return 4; }
 HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", "pairs with GetAddrInfo", void, h_sk_FreeAddrInfo, void *ai) { (void)ai; }
 HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", "pairs with GetAddrInfo", void, h_sk_FreeAddrInfo2, void *ai) { (void)ai; }
-HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKcPKNS0_14ResolverOptionEm", "name resolution (off): NULL", void *, h_sk_GetHostEnt, const char *n, const void *o, unsigned long c) { (void)n; (void)o; (void)c; t_skerr = 50; return NULL; }
-HLE_FORCE("_ZN2nn6socket17ResolverGetOptionEPNS0_14ResolverOptionENS0_17ResolverOptionKeyE", "resolver (off)", int, h_sk_ResGet, void *o, int k) { (void)o; (void)k; t_skerr = 50; return -1; }
-HLE_FORCE("_ZN2nn6socket17ResolverSetOptionERKNS0_14ResolverOptionE", "resolver (off)", int, h_sk_ResSet, const void *o) { (void)o; t_skerr = 50; return -1; }
+HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKcPKNS0_14ResolverOptionEm", "name resolution (off): NULL", void *, h_sk_GetHostEnt, const char *n, const void *o, unsigned long c) { (void)n; (void)o; (void)c; t_skerr = ENETDOWN; return NULL; }
+HLE_FORCE("_ZN2nn6socket17ResolverGetOptionEPNS0_14ResolverOptionENS0_17ResolverOptionKeyE", "resolver (off)", int, h_sk_ResGet, void *o, int k) { (void)o; (void)k; t_skerr = ENETDOWN; return -1; }
+HLE_FORCE("_ZN2nn6socket17ResolverSetOptionERKNS0_14ResolverOptionE", "resolver (off)", int, h_sk_ResSet, const void *o) { (void)o; t_skerr = ENETDOWN; return -1; }
 // C interface
 SKI("nnsocketSocket", h_nsk_Socket, int, A2(int a, int b, int c), sk_socket(a, b, c))
 SKI("nnsocketBind", h_nsk_Bind, int, A2(int s, const uint8_t *a, unsigned n), sk_bind(s, a, n))
@@ -168,9 +190,9 @@ SKI("nnsocketFcntl", h_nsk_Fcntl, int, A2(int s, int c, int a), sk_fcntl(s, c, a
 SKI("nnsocketPoll", h_nsk_Poll, int, A2(struct pollfd *f, unsigned long n, int t), sk_poll(f, n, t))
 SKI("nnsocketRecv", h_nsk_Recv, long, A2(int s, void *b, unsigned long n, int f), sk_recv(s, b, n, f))
 SKI("nnsocketSend", h_nsk_Send, long, A2(int s, const void *b, unsigned long n, int f), sk_send(s, b, n, f))
-HLE_FORCE("nnsocketResolverGetOption", "resolver (off)", int, h_nsk_ResGet, void *o, int k) { (void)o; (void)k; t_skerr = 50; return -1; }
-HLE_FORCE("nnsocketResolverSetOption", "resolver (off)", int, h_nsk_ResSet, const void *o) { (void)o; t_skerr = 50; return -1; }
-HLE_FORCE("nnsocketGetHostByNameWithOptions", "name resolution (off): NULL", void *, h_nsk_GetHost, const char *n, const void *o, unsigned long c) { (void)n; (void)o; (void)c; t_skerr = 50; return NULL; }
+HLE_FORCE("nnsocketResolverGetOption", "resolver (off)", int, h_nsk_ResGet, void *o, int k) { (void)o; (void)k; t_skerr = ENETDOWN; return -1; }
+HLE_FORCE("nnsocketResolverSetOption", "resolver (off)", int, h_nsk_ResSet, const void *o) { (void)o; t_skerr = ENETDOWN; return -1; }
+HLE_FORCE("nnsocketGetHostByNameWithOptions", "name resolution (off): NULL", void *, h_nsk_GetHost, const char *n, const void *o, unsigned long c) { (void)n; (void)o; (void)c; t_skerr = ENETDOWN; return NULL; }
 HLE_FORCE("nnsocketGetLastErrno", "socket error code kept by the host", int, h_nsk_GetErrno, void) { return t_skerr; }
 HLE_FORCE("nnsocketSetLastErrno", "socket error code kept by the host", void, h_nsk_SetErrno, int e) { t_skerr = e; }
 

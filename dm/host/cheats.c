@@ -7,7 +7,7 @@
 // The enabled cheats run 12 times a second on their own thread, as dmnt does. Memory types: 0 main, 1 heap, 2 alias region, 3 the whole address block (ASLR region).
 // Every access is checked to lie in guest memory (the address block or a module) and goes through process_vm_readv / writev, so an unmapped address fails instead of
 //   crashing the game. A write into code or read-only data is made by opening the page for writing (mprotect), then closing it again.
-// Off while local play has a session (hle_ldn.c dm_ldn_in_session), and local play refuses to start while any cheat is on (as with mods).
+// Cheats keep running in local play too: the player decides (since 12-17; before, local play refused to start with a cheat on).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   // (glibc: process_vm_readv / writev)
 #endif
@@ -27,7 +27,6 @@
 
 void dm_guest_regions(uint64_t *as, uint64_t *as_n, uint64_t *heap, uint64_t *heap_n, uint64_t *alias, uint64_t *alias_n);   // hle_svc.c
 uint64_t dm_input_held(void);   // hle_hid.c
-int dm_ldn_in_session(void);    // hle_ldn.c
 uint64_t dm_nvn_frame_count(void) __attribute__((weak));   // (frames presented; weak: the host tests have none)
 
 #define MAX_CHEATS 512
@@ -326,7 +325,7 @@ char *dm_cheats_info(void) {
     pthread_mutex_unlock(&g_mu); return s;
 }
 static void *cheat_thread(void *arg) {
-    (void)arg; int paused = 0;
+    (void)arg;
     for (;;) {
         struct timespec ts = { 0, 1000000000L / 12 }; nanosleep(&ts, NULL);
         if (!atomic_load(&g_enabled)) continue;   // (master codes alone set nothing up worth running)
@@ -335,8 +334,6 @@ static void *cheat_thread(void *arg) {
         uint64_t as, asn, h, hn, al, aln; dm_guest_regions(&as, &asn, &h, &hn, &al, &aln);
         if (!hn && !(dm_nvn_frame_count && dm_nvn_frame_count() > 0)) continue;
         { static int said; if (!said++) LOG("[cheats] running: %d switched on (%s)", atomic_load(&g_enabled), hn ? "the game's heap is open" : "the game drew its first frame; it sets no heap"); }
-        if (dm_ldn_in_session()) { if (!paused++) LOG("[cheats] paused: local play has a session"); continue; }
-        if (paused) { paused = 0; LOG("[cheats] running again"); }
         pthread_mutex_lock(&g_mu);
         static uint32_t prog[MAX_CHEATS * 64]; static cheat *owner[MAX_CHEATS + 1]; static int start[MAX_CHEATS + 1]; int n = 0, k = 0;
         for (int pass = 0; pass < 2; pass++) for (int i = 0; i < g_nch; i++) {

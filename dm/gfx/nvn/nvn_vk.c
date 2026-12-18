@@ -2309,25 +2309,21 @@ static int pg_skipped(int kind, const uint8_t k0[8], const uint8_t k1[8], const 
 // A driver package (DM_VK_DRIVER) that libadrenotools did not load: it falls back to the phone's own driver without telling (logcat "hook failed: ... falling
 //   back!": a Qualcomm package needing android.hardware.graphics.allocator-V2-ndk.so, which the Galaxy Z Fold4 does not have), and the game ran on the system
 //   driver that crashed it while the log said "a driver package". After the device is made: where its functions come from (dladdr of vkCreateGraphicsPipelines: the
-//   phone's /vendor or /system library, not the package's file) and whether the driver is the kind the package is (Mesa Turnip: driver ID 18, PanVK 20). On a
-//   mismatch: a red line, gpu_id says the phone's own driver, the start goes on as one on it (DM_VK_DRIVER unset; DM_VK_DRIVER_NOT_LOADED names the package), the
-//   debug report's gpu.txt gets the line and the setup screen tells the player (android_main.c dm_driver_note)
+//   phone's /vendor or /system library, not the package's file) and whether the driver is the kind the package is (vk_driver_open.h vkdrv_pkg_wrong: Turnip 18,
+//   PanVK 20, RADV 3, or meta.json's DM_VK_DRIVER_ID). On a mismatch: a red line, gpu_id says the phone's own driver, the start goes on as one on it
+//   (vkdrv_not_loaded: DM_VK_DRIVER unset, DM_VK_DRIVER_NOT_LOADED names the package; android_main.c dm_driver_note tells the player and keeps the next starts on
+//   the phone's own driver). Always logged with a package: the driver's name, vendor, ID and version, so a log says which driver drew the game
 static void pkg_check(void) {
 #ifdef __ANDROID__
     const char *drv = getenv("DM_VK_DRIVER"); if (!drv || !*drv) return;
-    Dl_info di; const char *lib = vkCreateGraphicsPipelines && dladdr((void *)vkCreateGraphicsPipelines, &di) && di.dli_fname ? di.dli_fname : NULL;
-    struct stat a, b; int same = lib && !stat(lib, &a) && !stat(drv, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-    int sys = lib && !same && (!strncmp(lib, "/vendor/", 8) || !strncmp(lib, "/system/", 8) || !strncmp(lib, "/odm/", 5) || !strncmp(lib, "/apex/", 6));
-    int want = strcasestr(drv, "turnip") || strcasestr(drv, "freedreno") ? 18 : strcasestr(drv, "panvk") || strcasestr(drv, "panfrost") ? 20 : -1;
-    int id_wrong = want >= 0 && g_gpuid.driver_id >= 0 && g_gpuid.driver_id != want;
-    VLOG("driver package %s: its functions come from %s (%s); driver ID %d, version %#x, \"%s\"", drv, lib ? lib : "(unknown)", same ? "the package's library" : sys ? "the phone's own driver" : "another library",
-         g_gpuid.driver_id, g_props.driverVersion, g_drv_info);
-    if (!sys && !id_wrong) return;
-    char t[1400]; snprintf(t, sizeof t, "the driver package did not load (%s): the system driver is used (%s %s, driver ID %d, version %#x%s%s)", drv, g_props.deviceName,
-                           sys ? lib : "not the package's kind of driver", g_gpuid.driver_id, g_props.driverVersion, g_drv_info[0] ? ", " : "", g_drv_info);
+    const char *lib = NULL, *wrong = vkdrv_pkg_wrong((const void *)vkCreateGraphicsPipelines, g_gpuid.driver_id, &lib);
+    VLOG("driver package %s: its functions come from %s (%s); %s, vendor %#x, driver ID %d, version %#x, \"%s\"", drv, lib ? lib : "(unknown)", wrong ? wrong : "the package answers",
+         g_props.deviceName, g_props.vendorID, g_gpuid.driver_id, g_props.driverVersion, g_drv_info);
+    if (!wrong) return;
+    char t[1400]; snprintf(t, sizeof t, "the driver package did not load (%s: %s): the system driver is used (%s, driver ID %d, version %#x%s%s)", drv, wrong, g_props.deviceName,
+                           g_gpuid.driver_id, g_props.driverVersion, g_drv_info[0] ? ", " : "", g_drv_info);
     VLOG("[RED] %s", t);
-    setenv("DM_VK_DRIVER_NOT_LOADED", drv, 1); unsetenv("DM_VK_DRIVER"); g_gpuid.custom = 0;
-    { extern void dm_driver_note(const char *text) __attribute__((weak)); if (dm_driver_note) dm_driver_note(t); }
+    g_gpuid.custom = 0; vkdrv_not_loaded(t);
 #endif
 }
 // A submission that failed, or one whose wait lost the device, from any thread (the frame's submissions, the texture worker's batches): the pool routes' markers for
@@ -8133,7 +8129,7 @@ static int scale_setup(VkFormat fmt, int which) {
 #include "overlay/fsr_spv.h"
 typedef struct { float src[4], outsz[4], box[4], rot[4]; uint32_t con[4][4]; } fsr_pc;
 static struct { VkPipelineLayout pl; VkPipeline pipe[2]; VkFormat fmt; int failed; VkImage img; VkImageView view; vmalloc_t mem; uint32_t w, h; VkFormat ifmt; int laid; } FS;
-static VkPipeline fsr_pipe(VkFormat fmt, const uint32_t *fs, size_t fsz) {
+static VkPipeline pipe_pl(VkPipelineLayout pl, VkFormat fmt, const uint32_t *fs, size_t fsz) {   // (scale.vert with fragment shader fs in layout pl: FSR's passes, Steady picture)
     VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE; VkPipeline p = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo mv = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof scale_vert_spv, .pCode = scale_vert_spv }, mf = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = fsz, .pCode = fs };
     if (vkCreateShaderModule(g_dev, &mv, NULL, &vm) || vkCreateShaderModule(g_dev, &mf, NULL, &fm)) goto out;
@@ -8150,13 +8146,14 @@ static VkPipeline fsr_pipe(VkFormat fmt, const uint32_t *fs, size_t fsz) {
     VkPipelineDynamicStateCreateInfo dy = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn };
     VkPipelineRenderingCreateInfo rci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt };
     VkGraphicsPipelineCreateInfo gi = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
-        .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &dy, .layout = FS.pl };
+        .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &dy, .layout = pl };
     if (!g_dynren) { gi.pNext = NULL; gi.renderPass = rp_for_pipeline(1, &fmt, 0, 1, 1); }
     if (vkCreateGraphicsPipelines(g_dev, VK_NULL_HANDLE, 1, &gi, NULL, &p)) p = VK_NULL_HANDLE;
 out:
     if (vm) vkDestroyShaderModule(g_dev, vm, NULL); if (fm) vkDestroyShaderModule(g_dev, fm, NULL);
     return p;
 }
+#define fsr_pipe(f, s, z) pipe_pl(FS.pl, f, s, z)
 static int fsr_setup(VkFormat fmt) {
     if (FS.failed || !p_push || !scale_setup(fmt, 0)) return 0;   // (the sampler and descriptor layout are the sharp upscaler's)
     if (FS.pipe[0] && FS.fmt == fmt) return 1;
@@ -8261,6 +8258,115 @@ static int fsr_draw(VkCommandBuffer cb, VkImageView sv, uint32_t tw, uint32_t th
     rend_end(cb);
     return 1;
 }
+// ---------- Steady picture (overlay/steady.frag; DM_STEADY=on, ☰ → Display → Steady picture, live: android_main.c) ----------
+// The sharp upscaler with a flicker guard in front (steady.frag): each pixel of the game frame is compared with the three frames before it, kept here as copies
+//   (ST.img, a ring of three in the frame's own size and format); a spot that swaps between two looks every frame (A, B, A, B) shows their average instead.
+//   Only for the game's own frames (scale_draw; present_compose_one gives way to the three-step compose while it is on): frame generation's in-between pictures
+//   keep the upscalers as before. While it is on, the sharp upscaler runs for every frame, scaled up or not (as with Edge smoothing, which it keeps); SGSR and FSR
+//   give way to it. Its cost: three more reads per pixel of the picture and one copy of the frame on the GPU. With stores from fragment shaders (steady_count) the
+//   log says every 10 s how much of the picture it held steady and where (steady_log): the spots to look at for the bug behind the flicker
+#include "overlay/steady_spv.h"
+extern volatile int dm_steady;   // (gfx_state.c) -1 not read yet, 0 off, 1 on; the in-game menu sets it
+static int steady_on(void) { int v = dm_steady; if (v >= 0) return v; const char *e = getenv("DM_STEADY"); v = e && (!strcmp(e, "on") || !strcmp(e, "1")); dm_steady = v; return v; }
+static struct { VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pipe; VkFormat fmt; int failed, count, laid, next, have;
+    VkImage img[3]; VkImageView view[3]; vmalloc_t mem[3]; uint32_t w, h; VkFormat ifmt;
+    VkBuffer buf; vmalloc_t bmem; volatile uint32_t *tile; uint32_t seen[64]; uint64_t t_log, frames, samples; } ST;
+static vtex *g_steady_src;   // (scale_draw → scale_draw_view: the game frame being drawn; NULL for any other picture)
+static int g_sty;            // (scale_draw_view → scale_rec: draw with the guard)
+static int steady_setup(VkFormat fmt) {
+    if (ST.failed || !p_push || !scale_setup(fmt, 0)) return 0;   // (the sampler is the sharp upscaler's)
+    if (ST.pipe && ST.fmt == fmt) return 1;
+    if (ST.pipe) { vkDestroyPipeline(g_dev, ST.pipe, NULL); ST.pipe = VK_NULL_HANDLE; }
+    if (!ST.pl) {
+        ST.count = (g_feat_have & SPV_NEED_FRAGSTORE) != 0;
+        if (ST.count) {   // the 8 x 8 grid the guard counts in: host-visible, read now and then without waiting (a count, so a frame's lag does not matter)
+            VkBufferCreateInfo bi = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 64 * 4, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT };
+            VkMemoryRequirements rq;
+            if (vkCreateBuffer(g_dev, &bi, NULL, &ST.buf)) { ST.buf = VK_NULL_HANDLE; ST.count = 0; }
+            else { vkGetBufferMemoryRequirements(g_dev, ST.buf, &rq); ST.bmem = vk_alloc(rq, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 1);
+                if (!ST.bmem.b || !ST.bmem.b->map || vkBindBufferMemory(g_dev, ST.buf, ST.bmem.b->mem, ST.bmem.off)) { vkDestroyBuffer(g_dev, ST.buf, NULL); ST.buf = VK_NULL_HANDLE; ST.count = 0; }
+                else { ST.tile = (volatile uint32_t *)((uint8_t *)ST.bmem.b->map + ST.bmem.off); memset((void *)ST.tile, 0, 64 * 4); } }
+        }
+        VkDescriptorSetLayoutBinding b[5];
+        for (int i = 0; i < 5; i++) b[i] = (VkDescriptorSetLayoutBinding){ (uint32_t)i, i < 4 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+        VkDescriptorSetLayoutCreateInfo dli = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = ST.count ? 5 : 4, .pBindings = b };
+        VkPushConstantRange pr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(scale_pc) };
+        VkPipelineLayoutCreateInfo pli = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &ST.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr };
+        if (vkCreateDescriptorSetLayout(g_dev, &dli, NULL, &ST.dsl) || vkCreatePipelineLayout(g_dev, &pli, NULL, &ST.pl)) { ST.failed = 1; RED_ONCE(168, "Steady picture: no pipeline layout on this driver: the picture as before"); return 0; }
+    }
+    ST.pipe = pipe_pl(ST.pl, fmt, ST.count ? steady_count_frag_spv : steady_frag_spv, ST.count ? sizeof steady_count_frag_spv : sizeof steady_frag_spv);
+    if (!ST.pipe) { ST.failed = 1; RED_ONCE(168, "Steady picture: its pipeline failed on this driver: the picture as before"); return 0; }
+    ST.fmt = fmt; VLOG("Steady picture ready (format %d%s)", fmt, ST.count ? ", counting the spots it holds steady" : "");
+    return 1;
+}
+// The three copies of the frames before, in frame x's size and format (made again, and the guard paused for three frames, when either changes)
+static int steady_target(vtex *x) {
+    if (!(x->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || x->samples > 1 || x->is3d) return 0;
+    if (ST.img[0] && ST.w == x->w && ST.h == x->h && ST.ifmt == x->fmt) return 1;
+    if (ST.img[0]) { pthread_mutex_lock(&g_qmu); vkDeviceWaitIdle(g_dev); pthread_mutex_unlock(&g_qmu);
+        for (int i = 0; i < 3; i++) { vkDestroyImageView(g_dev, ST.view[i], NULL); vkDestroyImage(g_dev, ST.img[i], NULL); vk_free(ST.mem[i]); ST.img[i] = VK_NULL_HANDLE; ST.view[i] = VK_NULL_HANDLE; } }
+    for (int i = 0; i < 3; i++) {
+        VkImageCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = x->fmt, .extent = { x->w, x->h, 1 }, .mipLevels = 1, .arrayLayers = 1,
+            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+        int ok = !vkCreateImage(g_dev, &ci, NULL, &ST.img[i]);
+        if (ok) { VkMemoryRequirements rq; vkGetImageMemoryRequirements(g_dev, ST.img[i], &rq); ST.mem[i] = vk_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+            ok = ST.mem[i].b && !vkBindImageMemory(g_dev, ST.img[i], ST.mem[i].b->mem, ST.mem[i].off); }
+        VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = ST.img[i], .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = x->fmt, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+        if (ok) ok = !vkCreateImageView(g_dev, &vi, NULL, &ST.view[i]);
+        if (!ok) { for (int j = 0; j <= i; j++) { if (ST.view[j]) vkDestroyImageView(g_dev, ST.view[j], NULL); if (ST.img[j]) vkDestroyImage(g_dev, ST.img[j], NULL); if (ST.mem[j].b) vk_free(ST.mem[j]);
+                ST.img[j] = VK_NULL_HANDLE; ST.view[j] = VK_NULL_HANDLE; ST.mem[j] = (vmalloc_t){0}; }
+            RED_ONCE(169, "Steady picture: no memory for its copies of a %ux%u frame (format %d): the picture as before", x->w, x->h, x->fmt); return 0; }
+    }
+    ST.w = x->w; ST.h = x->h; ST.ifmt = x->fmt; ST.laid = 0; ST.have = 0; ST.next = 0;
+    return 1;
+}
+static int steady_prep(vtex *x) { return steady_setup(W.fmt) && steady_target(x); }
+// The guard's descriptors: the frame, then the last, the one before and the one before that (the ring: ST.next is the oldest, overwritten after this frame)
+static void steady_bind(VkCommandBuffer cb, VkImageView sv) {
+    VkDescriptorImageInfo di[4] = { { SC.samp, sv, VK_IMAGE_LAYOUT_GENERAL }, { SC.samp, ST.view[(ST.next + 2) % 3], VK_IMAGE_LAYOUT_GENERAL },
+                                    { SC.samp, ST.view[(ST.next + 1) % 3], VK_IMAGE_LAYOUT_GENERAL }, { SC.samp, ST.view[ST.next], VK_IMAGE_LAYOUT_GENERAL } };
+    VkDescriptorBufferInfo bi = { ST.buf, 0, 64 * 4 };
+    VkWriteDescriptorSet w[5];
+    for (int i = 0; i < 4; i++) w[i] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &di[i] };
+    w[4] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi };
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ST.pipe);
+    p_push(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ST.pl, 0, ST.count ? 5 : 4, w);
+}
+// Every 10 s: how much of the picture the guard held steady, and in which parts (the grid's 3 x 3 regions, most first). A count from the GPU read without waiting
+static void steady_log(int32_t bw, int32_t bh) {
+    ST.frames++; ST.samples += (uint64_t)((bw + 7) / 8) * (uint64_t)((bh + 7) / 8);
+    uint64_t now = mono_ns(); if (!ST.t_log) { ST.t_log = now; return; }
+    if (now - ST.t_log < 10000000000ull) return;
+    ST.t_log = now;
+    if (!ST.count || !ST.tile) { VLOG("Steady picture: on, %llu frames in the last 10 s (this GPU cannot count what it holds steady)", (unsigned long long)ST.frames); ST.frames = ST.samples = 0; return; }
+    uint32_t reg[9] = {0}; uint64_t held = 0;
+    for (int i = 0; i < 64; i++) { uint32_t v = ST.tile[i], d = v - ST.seen[i]; ST.seen[i] = v; held += d; int ry = (i / 8) * 3 / 8, rx = (i % 8) * 3 / 8; reg[ry * 3 + rx] += d; }
+    static const char *nm[9] = { "top left", "top", "top right", "left", "centre", "right", "bottom left", "bottom", "bottom right" };
+    if (held) {
+        char where[96] = ""; size_t o = 0;
+        for (int k = 0; k < 3; k++) { int best = -1; for (int r = 0; r < 9; r++) if (reg[r] && (best < 0 || reg[r] > reg[best])) best = r; if (best < 0) break;
+            o += (size_t)snprintf(where + o, sizeof where - o, "%s%s %u%%", k ? ", " : "", nm[best], (unsigned)(reg[best] * 100 / held)); reg[best] = 0; if (o >= sizeof where) break; }
+        VLOG("Steady picture: held %.2f%% of the picture steady over the last 10 s (%llu frames); where: %s", ST.samples ? 100.0 * (double)held / (double)ST.samples : 0.0, (unsigned long long)ST.frames, where);
+    } else { static int quiet; if (!quiet++) VLOG("Steady picture: no flicker found in the last 10 s (%llu frames)", (unsigned long long)ST.frames); }
+    ST.frames = ST.samples = 0;
+}
+// After the frame is drawn: it is copied over the oldest copy, so the next frame has it as its last one
+static void steady_copy(VkCommandBuffer cb, vtex *x) {
+    VkImageMemoryBarrier lb[3]; int nl = 0;
+    if (!ST.laid) { for (int i = 0; i < 3; i++) { lb[nl++] = (VkImageMemoryBarrier){ .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = ST.img[i], .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } }; } ST.laid = 1; }
+    // the frame's writes and the guard's reads of the copy (as the oldest) before the copy reads the one and writes the other
+    VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT };
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, (uint32_t)nl, lb);
+    VkImageCopy rc = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { x->w, x->h, 1 } };
+    vkCmdCopyImage(cb, x->img, VK_IMAGE_LAYOUT_GENERAL, ST.img[ST.next], VK_IMAGE_LAYOUT_GENERAL, 1, &rc);
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    ST.next = (ST.next + 1) % 3; if (ST.have < 3) ST.have++;
+}
 // The picture (view sv, tw x th, crop cx cy cw ch, flipped when its origin is lower left) drawn by upscaler which (0 sharp at sharpness sh, 1 SGSR) into the box of the
 //   swapchain image whose pass is open in cb. The whole image is the viewport: the box is in the vertices. The vertices are one triangle twice the box's size (scale.vert /
 //   sgsr.vert), so the scissor must be the box: with the whole image the picture spilled past the box's right edge and the triangle's long edge cut the corner below it
@@ -8269,26 +8375,32 @@ static void scale_rec(VkCommandBuffer cb, int which, VkImageView sv, uint32_t tw
     VkViewport v = { 0, 0, (float)W.ext.width, (float)W.ext.height, 0, 1 };
     VkRect2D sc = box_scissor(box);
     vkCmdSetViewport(cb, 0, 1, &v); vkCmdSetScissor(cb, 0, 1, &sc);
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, SC.pipe[which]);
-    VkDescriptorImageInfo di = { SC.samp, sv, VK_IMAGE_LAYOUT_GENERAL };
-    VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &di };
-    p_push(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, SC.pl, 0, 1, &w);
+    VkPipelineLayout pl = SC.pl;
+    if (g_sty && !which) { steady_bind(cb, sv); pl = ST.pl; }   // (Steady picture: steady.frag, the frame and the three before it)
+    else {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, SC.pipe[which]);
+        VkDescriptorImageInfo di = { SC.samp, sv, VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet w = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &di };
+        p_push(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, SC.pl, 0, 1, &w);
+    }
     float u0 = (float)cx / tw, u1 = (float)(cx + cw) / tw, v0 = (float)cy / th, v1 = (float)(cy + ch) / th;
     float lw = (float)W.lext.width, lh = (float)W.lext.height;
     scale_pc pc = { { 0 }, { 0 }, { box[0] / lw * 2 - 1, box[1] / lh * 2 - 1, (box[0] + box[2]) / lw * 2 - 1, (box[1] + box[3]) / lh * 2 - 1 }, { (float)W.rot, 0, 0, 0 } };
     float uv[4] = { u0, flip ? v1 : v0, u1, flip ? v0 : v1 };
     if (which) { float vi[4] = { 1.0f / tw, 1.0f / th, (float)tw, (float)th }; memcpy(pc.p0, vi, sizeof vi); memcpy(pc.p1, uv, sizeof uv); }
     else { float t[4] = { 1.0f / tw, 1.0f / th, sh, (float)color_mode() }; memcpy(pc.p0, uv, sizeof uv); memcpy(pc.p1, t, sizeof t); }
-    vkCmdPushConstants(cb, SC.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    if (g_sty && !which) pc.rot[1] = ST.have >= 3 ? 1.0f : 0.0f;   // (the guard runs once it has the three frames before this one)
+    vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(cb, 3, 1, 0, 0);
 }
 // The game frame x (crop cx cy cw ch, flipped when its origin is lower left) drawn into swapchain image ii's box, the rest black; the image is left in TRANSFER_DST layout,
 // as after the blit. Returns 0 (nothing recorded: the caller blits) when the upscaler does not apply
 static int scale_draw_view(VkCommandBuffer cb, VkImageView sv, uint32_t tw, uint32_t th, int32_t cx, int32_t cy, int32_t cw, int32_t ch, int flip, uint32_t ii, const int32_t box[4]) {
     int mode = scaler_mode(); float sh = scale_sharpness();
-    if (!W.rot && !color_mode() && !(scale_aa() > 0) && (mode == 2 || (sh < 0 && mode != 3) || box[2] <= cw || box[3] <= ch)) return 0;   // not scaling up, or the plain stretch chosen: the blit (a turned swapchain, or a colour chosen, always draws here)
+    int sty = g_steady_src && steady_on() && sv && steady_prep(g_steady_src);   // (Steady picture: the sharp upscaler with the guard, for every frame)
+    if (!sty && !W.rot && !color_mode() && !(scale_aa() > 0) && (mode == 2 || (sh < 0 && mode != 3) || box[2] <= cw || box[3] <= ch)) return 0;   // not scaling up, or the plain stretch chosen: the blit (a turned swapchain, or a colour chosen, always draws here)
     if (!sv || tw == 0 || th == 0 || !W.view[ii]) return 0;
-    if (mode == 3 && !(scale_aa() > 0) && box[2] > cw && box[3] > ch && fsr_draw(cb, sv, tw, th, cx, cy, cw, ch, flip, ii, box, sh)) {   // FSR 1 (fsr_draw); else the sharp upscaler below
+    if (!sty && mode == 3 && !(scale_aa() > 0) && box[2] > cw && box[3] > ch && fsr_draw(cb, sv, tw, th, cx, cy, cw, ch, flip, ii, box, sh)) {   // FSR 1 (fsr_draw); else the sharp upscaler below
         VkImageMemoryBarrier eb = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = W.img[ii], .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
@@ -8296,7 +8408,7 @@ static int scale_draw_view(VkCommandBuffer cb, VkImageView sv, uint32_t tw, uint
         static int said; if (!said++) VLOG("upscaler FSR 1: %dx%d → %dx%d%s", cw, ch, box[2], box[3], W.rot ? " (pre-rotated)" : "");
         return 1;
     }
-    int which = mode == 1 && !color_mode() && !(scale_aa() > 0) ? 1 : 0; if (which && !scale_setup(W.fmt, 1)) which = 0;   // (SGSR has no colour: with one chosen, the sharp upscaler)
+    int which = !sty && mode == 1 && !color_mode() && !(scale_aa() > 0) ? 1 : 0; if (which && !scale_setup(W.fmt, 1)) which = 0;   // (SGSR has no colour: with one chosen, the sharp upscaler)
     if (!scale_setup(W.fmt, which)) return 0;
     if (mode == 2 || sh < 0) sh = 0;   // (turned but smooth: plain bilinear)
     if (scale_aa() > 0) sh = -scale_aa();   // (edge smoothing: scale.frag smooths instead)
@@ -8308,19 +8420,22 @@ static int scale_draw_view(VkCommandBuffer cb, VkImageView sv, uint32_t tw, uint
         .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE };   // (LOAD: the black the caller cleared stays around the box)
     VkRenderingInfo ri = { .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = { {0, 0}, W.ext }, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca };
     { uint32_t cf = (uint32_t)W.fmt; rend_begin(cb, &ri, &cf, 0, 1, 1); g_cmp_passes++; }
-    scale_rec(cb, which, sv, tw, th, cx, cy, cw, ch, flip, box, sh);
+    g_sty = sty; scale_rec(cb, which, sv, tw, th, cx, cy, cw, ch, flip, box, sh); g_sty = 0;
     rend_end(cb);
     ib.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     ib.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; ib.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
+    if (sty) { steady_copy(cb, g_steady_src); steady_log(box[2], box[3]); static int said_st; if (!said_st++) VLOG("Steady picture: on (%dx%d frame)", cw, ch); }
     static int said; if (!said++) VLOG("upscaler %s: %dx%d → %dx%d%s", which ? "SGSR" : "sharp", cw, ch, box[2], box[3], W.rot ? " (pre-rotated)" : "");
     return 1;
 }
 // (the game's own frame x: sampled through a view of it; sv / tw / th above: any picture in the GENERAL layout, frame generation's in-between one)
 static int scale_draw(VkCommandBuffer cb, vtex *x, int32_t cx, int32_t cy, int32_t cw, int32_t ch, int flip, uint32_t ii, const int32_t box[4]) {
     if (!(x->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || x->is3d) return 0;
-    if (!W.rot && !color_mode() && !(scale_aa() > 0) && (scaler_mode() == 2 || (scale_sharpness() < 0 && scaler_mode() != 3) || box[2] <= cw || box[3] <= ch)) return 0;   // (the blit: no view needed)
-    return scale_draw_view(cb, view_get(x, VK_IMAGE_VIEW_TYPE_2D, x->fmt, 0, 1, 0, 1, SW_ID, VK_IMAGE_ASPECT_COLOR_BIT), x->w, x->h, cx, cy, cw, ch, flip, ii, box);
+    if (!steady_on() && !W.rot && !color_mode() && !(scale_aa() > 0) && (scaler_mode() == 2 || (scale_sharpness() < 0 && scaler_mode() != 3) || box[2] <= cw || box[3] <= ch)) return 0;   // (the blit: no view needed)
+    g_steady_src = x;   // (Steady picture compares this frame with the ones before)
+    int r = scale_draw_view(cb, view_get(x, VK_IMAGE_VIEW_TYPE_2D, x->fmt, 0, 1, 0, 1, SW_ID, VK_IMAGE_ASPECT_COLOR_BIT), x->w, x->h, cx, cy, cw, ch, flip, ii, box);
+    g_steady_src = NULL; return r;
 }
 // ---------- Frame generation (nvn_fgen.h): DM_FRAMEGEN=on, off by default, experimental ----------
 // A 30 fps game shown at 60: for each game frame the picture halfway between it and the frame before is made on the GPU (motion found on a brightness pyramid, both
@@ -8691,7 +8806,7 @@ typedef struct { vtex *x; VkImage img; VkImageView view; uint32_t w, h; int32_t 
 static int g_compose_one = -1;   // (t_vkdev sets it to compare the two)
 static int compose_one_on(void) { int v = g_compose_one; if (v < 0) { const char *e = getenv("DM_VK_COMPOSE_ONE_PASS"); g_compose_one = v = !(e && !strcmp(e, "0")); if (v) VLOG("present: each picture composed in one pass (DM_VK_COMPOSE_ONE_PASS=0: clear, upscale, overlay as three)"); } return v; }
 static int present_compose_one(VkCommandBuffer cb, uint32_t ii, const pres_src *s, int flip) {
-    if (!compose_one_on() || !W.view[ii]) return 0;
+    if (!compose_one_on() || !W.view[ii] || (s->x && steady_on())) return 0;   // (Steady picture: the game's frames through scale_draw, which has the guard)
     VkImageView sv = s->view; uint32_t tw = s->w, th = s->h;
     if (s->x) { if (!(s->x->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || s->x->is3d) return 0;
         sv = view_get(s->x, VK_IMAGE_VIEW_TYPE_2D, s->x->fmt, 0, 1, 0, 1, SW_ID, VK_IMAGE_ASPECT_COLOR_BIT); tw = s->x->w; th = s->x->h; }

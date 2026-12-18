@@ -427,6 +427,8 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         if (v) setenv("DM_SCALER_SHARPNESS", v, 1); else unsetenv("DM_SCALER_SHARPNESS"); }
     else if (!strcmp(k, "DM_SCALER_AA")) { extern volatile float dm_scaler_aa; dm_scaler_aa = !v ? 0 : !strcmp(v, "light") ? 0.6f : !strcmp(v, "strong") ? 1.0f : 0;   // nvn_vk.c / nr_scale.c scale_aa (☰ → Display → Edge smoothing)
         if (v) setenv("DM_SCALER_AA", v, 1); else unsetenv("DM_SCALER_AA"); }   // nvn_vk.c scale_draw, nr_scale.c (the menu's Sharpness slider: 0 to 2)
+    else if (!strcmp(k, "DM_STEADY")) { extern volatile int dm_steady; dm_steady = v && (!strcmp(v, "on") || !strcmp(v, "1"));   // nvn_vk.c / nr_scale.c steady_on (☰ → Display → Steady picture)
+        if (v) setenv("DM_STEADY", v, 1); else unsetenv("DM_STEADY"); }
     else if (!strcmp(k, "DM_CHEATS")) { void dm_cheats_reload(void); dm_cheats_reload(); }   // the menu changed the cheat files or their switches: read again, applied at once
     else if (!strcmp(k, "DM_PAD_LAYOUT") || !strcmp(k, "DM_PAD_MAPPING")) {
         pthread_mutex_lock(&g_padset_mu);
@@ -577,23 +579,24 @@ static void notice(const char *kind, const char *text) {
     char p[1200]; snprintf(p, sizeof p, "%s/notice.txt", g_files); FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\t%s\n", kind, text); fclose(f); }
     fprintf(stderr, "boot: notice %s: %s\n", kind, text);
 }
-// gpu.txt: the GPU's name (first line: what the app's driver choices and the debug report read), and a second line when the chosen driver package did not load
-//   (nvn_vk.c pkg_check → dm_driver_note): the debug report keeps it (DebugBundle: logs/gpu.txt and gpu.packageNotLoaded)
+// gpu.txt: the GPU's name (first line: what the app's driver choices and the debug report read), and a second line when the chosen driver package did not work
+//   (dm_driver_note): the debug report keeps it (DebugBundle: logs/gpu.txt and gpu.packageNotLoaded)
 static char g_drv_note[1400];
 static void gpu_txt_write(const char *gpu) {
     char gp[1200]; snprintf(gp, sizeof gp, "%s/gpu.txt", g_files); FILE *g = fopen(gp, "w");
     if (g) { fprintf(g, "%s\n", gpu); if (g_drv_note[0]) fprintf(g, "%s\n", g_drv_note); fclose(g); }
 }
-// the driver package chosen in the settings did not load and the phone's own driver runs the game: for the debug report, and told on the setup screen
-//   (notice.txt kind "driver_pkg": SetupActivity shows the text)
+// The driver package chosen in the settings did not load, the phone's own driver answered in its place (vk_driver_open.h vkdrv_not_loaded), or it closed two starts
+//   in a row (drv_fallback.h): the game runs on the phone's own driver. Kept for the debug report (gpu.txt's second line), told on the setup screen (notice.txt kind
+//   "driver_pkg", the package's folder name: SetupActivity says it in the player's language), and driver_failed written (its path, then why): the next starts stay on
+//   the phone's own driver until the player chooses a driver again (drv_fallback.h; DriverPackages.java switches every game over and shows why in the menu)
 void dm_driver_note(const char *text) {
     snprintf(g_drv_note, sizeof g_drv_note, "%s", text);
     const char *gpu = nvn_vk_gpu_name ? nvn_vk_gpu_name() : NULL; if (gpu) gpu_txt_write(gpu);
-    const char *drv = getenv("DM_VK_DRIVER_NOT_LOADED"); const char *nm = drv ? strrchr(drv, '/') : NULL; char t[1400], pk[300] = "";
-    if (drv) { snprintf(pk, sizeof pk, "%s", drv); char *e = strrchr(pk, '/'); if (e) { *e = 0; char *d = strrchr(pk, '/'); if (d) memmove(pk, d + 1, strlen(d + 1) + 1); } }   // (the package's folder name)
-    snprintf(t, sizeof t, "The graphics driver package %s did not load on this phone, so the game ran on the phone's own driver. Choose another driver package, or the phone's own driver, in the settings.",
-             pk[0] ? pk : nm ? nm + 1 : "you chose");
-    notice("driver_pkg", t);
+    const char *drv = getenv("DM_VK_DRIVER_NOT_LOADED"); char pk[300] = "";
+    if (drv) { char fp[1200]; snprintf(fp, sizeof fp, "%s/driver_failed", g_files); FILE *f = fopen(fp, "w"); if (f) { fprintf(f, "%s\n%s\n", drv, text); fclose(f); }
+        snprintf(pk, sizeof pk, "%s", drv); char *e = strrchr(pk, '/'); if (e) { *e = 0; char *d = strrchr(pk, '/'); if (d) memmove(pk, d + 1, strlen(d + 1) + 1); } }   // (the package's folder name)
+    notice("driver_pkg", pk[0] ? pk : "?");
 }
 // the native renderer lost the GPU (nr_core.c nr_device_lost, before the run ends): counted for the older-engine fallback; the player told when it switches
 void dm_nr_lost_note(void) { if (nr_fallback_lost(g_files)) notice("renderer", "The new renderer lost the GPU twice on this phone's own Mali driver, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back."); }
@@ -632,7 +635,8 @@ static void boot_guard(const char *mods) {
     char prev[512] = ""; FILE *f = fopen(g_boot_path, "r"); if (f) { size_t k = fread(prev, 1, sizeof prev - 1, f); prev[k] = 0; fclose(f); }
     if (prev[0] && strstr(prev, "crashed")) {
         int had_mods = strstr(prev, "mods 0") == NULL && strstr(prev, "mods ") != NULL, device = strstr(prev, "device") != NULL;
-        const char *drv = getenv("DM_VK_DRIVER"); int stock = !drv || !*drv;
+        // (stock: this start and the crashed one on the phone's own driver; a package that crashed and is kept off from now, drv_fallback.h, is not this driver's crash)
+        const char *drv = getenv("DM_VK_DRIVER"); int stock = (!drv || !*drv) && !strstr(prev, "start driver custom");
         fprintf(stderr, "boot: the last run crashed (%s)\n", device ? "after the graphics device came up" : "before the graphics device came up");
         if (device) setenv("DM_LAST_CRASH_DEVICE", "1", 1);   // (nvn_vk.c: a start that went without the dma-buf heap route and crashed anyway sends the next one back to it)
         if (device && strstr(prev, "in the game's code")) setenv("DM_LAST_CRASH_GAME", "1", 1);   // (nvn_vk.c's white-screen ladder: a crash in the game's own code is not its route's)
@@ -794,35 +798,7 @@ static void mali_env_migrate(const char *path) {
 }
 // Device profiles: defaults by chip, from its model (ro.soc.manufacturer / ro.soc.model, Android 12+: SM8750, MT6989, s5e9945 ...). Set without overwriting, after env.txt,
 // so the player's own settings (the settings screen writes env.txt) always win; DM_PROFILE=<name> below picks one by hand, DM_PROFILE=none none.
-// Mali GPUs (MediaTek, Tensor, Exynos before the 2000 series) have no BC texture support: the game's textures are decoded on upload to 4 to 8 times their size, and the
-// game's memory is mirrored for the GPU (nvn_vk.c memory pools), so their profiles keep textures at half size sooner than Adreno's
-//   sd8   Snapdragon 8 series (SM8xxx)                                    nothing changed: the defaults these phones were tuned on (TV mode, 8x filtering, full textures)
-//   sd8old older Snapdragon 8 series (SM8150-SM8475: 855, 865, 870, 888, 8 Gen 1, 8+ Gen 1)  TV mode, handheld mode while hot; 4x filtering; full textures
-//   sd7   Snapdragon 7 series from 2021 (SM73xx and later)                TV mode, handheld mode while hot; 4x filtering; full textures
-//   sd6   Snapdragon 6 and 4 series, 7 series before 2021 (SM4xxx-SM72xx) handheld mode (720p); 2x filtering; half textures
-//   high  Dimensity 9000 series, Exynos 2000 series (Xclipse)             TV mode, handheld mode while hot; 4x filtering; full textures
-//   mid   Dimensity 8000 series and 1000-1200, Google Tensor              handheld mode; 4x filtering; half textures
-//   low   other MediaTek (Dimensity 7000 / 6000, Helio), Exynos 1000 series and older Exynos   handheld mode; 2x filtering; half textures
-// Other chips get no profile (as before)
-static const struct prof { const char *name, *what, *graphics, *aniso, *tex; } g_profiles[] = {
-    { "sd8", "Snapdragon 8 series", NULL, NULL, NULL }, { "sd8old", "older Snapdragon 8 series (855 to 8+ Gen 1)", "auto", "4", "full" }, { "sd7", "Snapdragon 7 series", "auto", "4", "full" }, { "sd6", "Snapdragon 6 / 4 series or older 7 series", "low", "2", "half" },
-    { "high", "Dimensity 9000 / Exynos 2000 series", "auto", "4", "full" }, { "mid", "Dimensity 8000 series / Google Tensor", "low", "4", "half" },
-    { "low", "MediaTek Dimensity 7000 and below / Exynos 1000 series", "low", "2", "half" },
-};
-static const struct prof *profile_of(const char *maker, const char *model) {
-    char m[PROP_VALUE_MAX]; size_t k = 0; for (; model[k] && k + 1 < sizeof m; k++) m[k] = (char)tolower((unsigned char)model[k]); m[k] = 0;
-    const char *name = NULL; int num;
-    if ((!strncmp(m, "sm", 2) && isdigit((unsigned char)m[2])) || (!strncmp(m, "sdm", 3) && isdigit((unsigned char)m[3]))) {   // Qualcomm
-        num = atoi(m + (m[1] == 'd' ? 3 : 2)); name = num >= 8000 && num < 8500 ? "sd8old" : num >= 8500 && num < 9000 ? "sd8" : num >= 7300 && num < 8000 ? "sd7" : num >= 4000 && num < 7300 ? "sd6" : num > 0 && num < 1000 ? "sd6" : NULL;   // (SDM845 and the like: before the SMxxxx names)
-    } else if (!strncmp(m, "mt", 2) && isdigit((unsigned char)m[2])) {   // MediaTek: MT6983 / 6985 / 6989 / 6991 Dimensity 9000-9400; MT6889-6899 Dimensity 1000-1200 and 8000-8400
-        num = atoi(m + 2); name = num == 6983 || num == 6985 || num == 6989 || num == 6991 || num == 6993 ? "high" : num >= 6889 && num <= 6899 ? "mid" : "low";
-    } else if (!strncmp(m, "s5e", 3) || strstr(m, "exynos")) {   // Exynos: s5e99xx and "Exynos 2xxx" are the 2000 series (Xclipse); s5e88xx, Exynos 1xxx and 9xx Mali
-        const char *d = m; while (*d && !isdigit((unsigned char)*d)) d++; if (!strncmp(m, "s5e", 3)) d = m + 3;
-        num = atoi(d); name = (!strncmp(m, "s5e", 3) && num >= 9900 && num < 10000) || (strncmp(m, "s5e", 3) && num >= 2000 && num < 3000) ? "high" : "low";
-    } else if (strstr(m, "tensor") || (!strncasecmp(maker, "google", 6) && *m)) name = "mid";
-    for (unsigned i = 0; name && i < sizeof g_profiles / sizeof *g_profiles; i++) if (!strcmp(g_profiles[i].name, name)) return &g_profiles[i];
-    return NULL;
-}
+#include "chip_profile.h"   // the chip families and their defaults (g_profiles, profile_of; tests/t_chip_profile.c)
 // Mesa PanVK (FristOneRR, chosen as the driver: a libvulkan_panfrost package) on the chips its compatibility table marks as needing PANVK_ATOM_STRIDE=56 to start
 // (Exynos 2100 = s5e9840, Exynos 1380 = s5e8835): set for them, unless env.txt (the setup screen's checkbox) already says
 static void panvk_defaults(const char *model) {
@@ -1948,6 +1924,7 @@ static void *inspector_main(void *p) {
             if (w) { if (k == 3) inspector_poke(r, w); else if (k == 2) inspector_tree(r, w); else if (k) inspector_peek(r, w); else inspector_scan(r, w); fclose(w); rename(t, o); } fclose(r); unlink(q); } }
     return NULL;
 }
+#include "drv_fallback.h"   // drv_fallback(): a driver package that failed kept off (tests/t_drv_fallback.c)
 #include "safe_start.h"   // safe_start(): one level safer after a start that crashed in the graphics driver (tests/t_safe_start.c)
 static void seed_from_assets(void);   // (below: the pipeline list shipped with the app)
 static void host_start(void) {
@@ -1973,6 +1950,10 @@ static void host_start(void) {
     { pthread_t lt; if (!pthread_create(&lt, NULL, log_mirror, NULL)) pthread_detach(lt); }
     { pthread_t it; if (!pthread_create(&it, NULL, inspector_main, NULL)) pthread_detach(it); }   // the memory inspector (scan.req / peek.req)
     snprintf(p, sizeof p, "%s/env.txt", g_files); mali_env_migrate(p); env_file(p, "env", NULL, 0);
+    // a driver package that failed (did not load, or closed two starts in a row) kept off: the phone's own driver for this start, before anything keys on the driver
+    //   (nr_fallback, safe_start, the driver check's settings, the phone profile)
+    { char why[600]; int fb = drv_fallback(g_files, why, sizeof why);
+      if (fb == 2) dm_driver_note(why); else if (fb == 1) snprintf(g_drv_note, sizeof g_drv_note, "the driver package failed at an earlier start (%s): the system driver is used", why); }
     if (nr_fallback_compiler(g_files)) notice("renderer", "The new renderer crashed this phone's own Mali driver at two starts, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back.");
     nr_fallback(g_files);   // (after env.txt: a player's DM_RENDERER wins; before the native renderer becomes the default below)
     // The native renderer is the default (the owner's call, 2026-12-08): the game renderer (dm/gfx/gr, the game's own drawing functions recorded as Vulkan, no NVN)
@@ -2003,7 +1984,8 @@ static void host_start(void) {
     //   settings and the ladder's levels win over them (level 5's DM_VK_FLOAT_CONTROLS=0 over the check's 1: a driver that crashed on float controls, #89), and before
     //   the phone profile. The keys taken from it go to DM_DRIVER_CHECK_KEYS: nvn_vk.c takes those values as this driver's defaults, not as the player's (vk_quirks.h
     //   vkq_env_src: the crash markers still apply to them; their [quirk] line says "driver check"). DM_DRIVER_CHECK=0: not read
-    if (!(getenv("DM_DRIVER_CHECK") && !atoi(getenv("DM_DRIVER_CHECK")))) { char keys[512] = ""; snprintf(p, sizeof p, "%s/driver-check.env", g_files);
+    //   Not when the chosen package is kept off this start (drv_fallback: its results are not the phone's own driver's)
+    if (!(getenv("DM_DRIVER_CHECK") && !atoi(getenv("DM_DRIVER_CHECK"))) && !getenv("DM_VK_DRIVER_NOT_LOADED")) { char keys[512] = ""; snprintf(p, sizeof p, "%s/driver-check.env", g_files);
         env_file(p, "driver check", keys, sizeof keys); if (*keys) setenv("DM_DRIVER_CHECK_KEYS", keys, 1); }
     // why Android ended the previous run (GameActivity, ApplicationExitInfo): reason 2 a signal, 3 low memory, 4 / 5 a crash, 6 not responding, 10 / 11 the player /
     //   the app, 13 other (Samsung's game manager, heat), 14 frozen

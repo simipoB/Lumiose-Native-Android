@@ -346,6 +346,10 @@ public final class GameMenu {
             { "light", t(a, "Light"), t(a, "Light: jagged, shimmering edges softened a little") },
             { "strong", t(a, "Strong"), t(a, "Strong: the least shimmer on grass, fences and hair; the picture is softer") } });
         note(a, t(a, "Easier on the eyes if flickering edges bother you. While it is on, it takes the place of the sharpening."));
+        // Steady picture (DM_STEADY, overlay/steady.frag; nvn_vk.c / nr_scale.c steady_*): a spot that swaps between two looks every frame is shown as their average, and
+        //   the log notes where (for the bug behind it). Live
+        choice(a, "DM_STEADY", t(a, "Steady picture"), new String[][] { { "", t(a, "Off"), t(a, "Off: every frame as the game draws it") }, { "on", t(a, "On"), t(a, "On: spots that flicker every frame are held steady") } });
+        note(a, t(a, "For spots that flicker every frame (a shadow, a light or a texture that comes and goes): they are shown steady, and the log notes where they were, for bug reports. A little more work for the GPU."));
         // the picture's colour, graded in the upscaler's last shader (nvn_vk.c color_mode): live
         choice(a, "DM_COLOR", t(a, "Colour"), new String[][] { { "", t(a, "Natural"), t(a, "Natural: the colours as the game draws them") },
             { "vibrant", t(a, "Vibrant"), t(a, "Vibrant: muted colours lifted, a touch more contrast (less grey haze)") }, { "cinematic", t(a, "Cinematic"), t(a, "Cinematic: stronger contrast, a slightly warm tone") } });
@@ -503,7 +507,7 @@ public final class GameMenu {
             android.app.AlarmManager am = (android.app.AlarmManager) a.getSystemService(android.content.Context.ALARM_SERVICE);
             if (am != null) am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 400, pi);
         }
-        a.finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid());
+        OnlineBridge.quit(); a.finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid());
     }
     static boolean oldEngine(Activity a) { String r = GameSettings.get(a, "DM_RENDERER"); return r != null && !r.isEmpty() && !"native".equals(r); }
     private static void controls(Activity a) {
@@ -679,7 +683,7 @@ public final class GameMenu {
     // ---------- cheats ----------
     // <files>/cheats/*.txt in the Atmosphère format the Switch emulators read ([Name], then 8-digit hex codes; {Name} = a master code, always on); which are on is
     // cheats/toggles.txt ("[Name]" then "true"). The engine (cheats.c) runs the switched-on ones 12 times a second; a switch applies at once (nativeSetting DM_CHEATS).
-    // A file named after a build ID (16 hex digits) is only used by that game version. Local play is off while a cheat is on.
+    // A file named after a build ID (16 hex digits) is only used by that game version.
     private static File cheatsDir(Activity a) { File d = new File(GameSettings.dir(a), "cheats"); d.mkdirs(); return d; }
     private static final class Cheat { String file, name, state; boolean master, on; }
     private static String cheatBuild = "";
@@ -709,7 +713,6 @@ public final class GameMenu {
         LinearLayout top = new LinearLayout(a); body.addView(top);
         button(a, top, t(a, "Add cheats"), true, () -> go("cheatadd"));
         button(a, top, t(a, "Import a cheat file (.txt)"), false, () -> pick(a, Intent.ACTION_OPEN_DOCUMENT, null, REQ_CHEAT));
-        if (on > 0) note(a, t(a, "Local play is off while a cheat is on."));
         if (cs.isEmpty()) { note(a, t(a, "No cheats yet.") + " " + cheatWhere(a)); return; }
         String file = null;
         for (Cheat c : cs) {
@@ -917,25 +920,159 @@ public final class GameMenu {
         button(a, bar, t(a, "Close"), false, d::dismiss);
         d.setContentView(root); hideBars(d.getWindow()); d.show(); hideBars(d.getWindow());
     }
-    // Online room (hle_relay.c, dm/server): local play with players elsewhere through a room server someone hosts (their own Railway service, or any PC); everyone enters the
-    // same server address and room code. Applies from the next start; mods stay off for local play, as on Wi-Fi
+    // The Online page: local play (Wi-Fi), friends over a VPN, and online play through a room server (OnlineBridge.java, dm/server). The older online room (hle_relay.c)
+    //   keeps a card only while one is still set, to leave it: online play replaces it
     private static void online(Activity a) {
         heading(a, t(a, "Local play"));
         String[][] ldn = { { "", t(a, "Off"), t(a, "Off: the game says local play is unavailable.") },
             { "solo", t(a, "Solo (den skip)"), t(a, "Solo (den skip): \"Invite Others\" at a Max Raid Den opens a lobby on this phone only, with no Wi-Fi, and mods may stay on. Use it with the clock's +1 day (System).") },
             { "1", t(a, "On"), t(a, "On: link battles, trades and raids with phones on the same Wi-Fi.") } };
         choice(a, "DM_LDN", t(a, "Local play"), GameSettings.galar(a) ? ldn : new String[][] { ldn[0], ldn[2] });   // (Solo: Sword / Shield's den lobby, hle_ldn.c)
-        heading(a, t(a, "Online room"));
-        note(a, t(a, "Play the game's local link battles, trades and raids with friends anywhere: everyone enters the same room server and room code. Host your own server (dm/server in the project: Railway or any PC). Mods must be off."));
+        if (GameSettings.lumiose(a)) note(a, t(a, "Plays with ZA Recomp on PC too (Pokémon Legends: Z-A 2.0.2): on the same Wi-Fi, Link Play > Nearby Players finds each other. Over a VPN, enter the PC's VPN address below; nothing needs setting on the PC."));   // (hle_zald.c: ZA Recomp's local-wireless protocol)
+        // Friends over a VPN (DM_LDN_PEERS, hle_ldn.c peers): Tailscale, ZeroTier and the like give each phone an address the other can reach from anywhere; with the
+        //   friends' addresses here, local play runs over that network with them (announcements and broadcasts sent to them straight). Applies from the next start
+        heading(a, t(a, "Play with friends over a VPN"));
+        note(a, t(a, "Local play with friends anywhere, without a server: install a VPN app such as Tailscale on both phones, sign in to the same network, and enter your friend's address here (as the VPN app shows it, like 100.101.102.103). Local play must be on. Separate more than one address with commas."));
+        { String pe = GameSettings.get(a, "DM_LDN_PEERS"); LinearLayout c2 = card(a);
+          titleRow(a, c2, pe.isEmpty() ? t(a, "No friend's address (Wi-Fi only)") : t(a, "Friends: %s", pe), RESTART.contains("DM_LDN_PEERS") ? t(a, "Applies next start") : null);
+          EditText ad = field(a, c2, t(a, "friend's address (100.x.y.z)")); ad.setText(pe);
+          LinearLayout r2 = new LinearLayout(a); c2.addView(r2);
+          button(a, r2, t(a, "Save"), true, () -> { String v = ad.getText().toString().trim().replaceAll("[\\s;]+", ",");
+              if (!v.isEmpty() && !v.matches("[0-9.,:]+")) { say(t(a, "Enter the address as numbers, like 100.101.102.103.")); return; }
+              GameSettings.set(a, "DM_LDN_PEERS", v); RESTART.add("DM_LDN_PEERS"); go("online"); });
+          if (!pe.isEmpty()) button(a, r2, t(a, "Clear"), false, () -> { GameSettings.set(a, "DM_LDN_PEERS", ""); RESTART.add("DM_LDN_PEERS"); go("online"); }); }
+        onlinePlay(a);
+        // the older online room (hle_relay.c), while one is still set: online play above replaces it (GameActivity turns it off while a room server is set)
         String room = GameSettings.get(a, "DM_RELAY_ROOM");
-        LinearLayout c = card(a); titleRow(a, c, room.isEmpty() ? t(a, "off (local play on this Wi-Fi)") : t(a, "Room: %s", room), RESTART.contains("DM_RELAY_ROOM") ? t(a, "Applies next start") : null);
-        EditText srv = field(a, c, t(a, "server (address:port)")); srv.setText(GameSettings.get(a, "DM_RELAY"));
-        EditText code = field(a, c, t(a, "room code")); code.setText(room);
-        LinearLayout r = new LinearLayout(a); c.addView(r);
-        button(a, r, t(a, "Join"), true, () -> { String sv = srv.getText().toString().trim(), cd = code.getText().toString().trim();
-            if (sv.isEmpty() || cd.isEmpty()) { say(t(a, "Enter both the server and the room code.")); return; }
-            GameSettings.set(a, "DM_RELAY", sv); GameSettings.set(a, "DM_RELAY_ROOM", cd.replaceAll("\\s+", "")); RESTART.add("DM_RELAY_ROOM"); go("online"); });
-        if (!room.isEmpty()) button(a, r, t(a, "Leave room"), false, () -> { GameSettings.set(a, "DM_RELAY_ROOM", ""); RESTART.add("DM_RELAY_ROOM"); go("online"); });
+        if (!room.isEmpty()) {
+            heading(a, t(a, "Online room"));
+            LinearLayout c = card(a); titleRow(a, c, t(a, "Room: %s", room), RESTART.contains("DM_RELAY_ROOM") ? t(a, "Applies next start") : null);
+            c.addView(text(a, t(a, "This is the older online room. Online play above replaces it: leave it, then use a room server."), 13, SUB, false));
+            LinearLayout r = new LinearLayout(a); c.addView(r);
+            button(a, r, t(a, "Leave room"), false, () -> { GameSettings.set(a, "DM_RELAY_ROOM", ""); RESTART.add("DM_RELAY_ROOM"); go("online"); });
+        }
+    }
+    // Online play (OnlineBridge.java): a room server's rooms made into a local network for the game's own local play, so its link battles, trades and raids (Max Raids,
+    //   Tera Raids, the Union Circle) run with players anywhere. The server: the player's own free Cloudflare Worker or a PC (dm/server). Setting one needs a restart
+    //   once (the bridge's address goes to local play as the engine starts, GameActivity.online); rooms are joined and left at once after that. Texts typed into the
+    //   page's fields are kept across its redraws (a player joining redraws it)
+    private static final Map<String, String> draft = new HashMap<>();
+    private static List<OnlineBridge.Room> browsed; private static String browseNote = ""; private static boolean createPublic = true;
+    private static EditText draftField(Activity a, LinearLayout p, String hint, String key, String def) {
+        EditText e = field(a, p, hint); e.setText(draft.containsKey(key) ? draft.get(key) : def);
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int x, int y, int z) { } public void onTextChanged(CharSequence s, int x, int y, int z) { }
+            public void afterTextChanged(android.text.Editable s) { draft.put(key, s.toString()); } });
+        return e;
+    }
+    // the name others see in the room: the player's, else one made up once
+    static String onlineName(android.content.Context c) {
+        String n = GameSettings.get(c, "DM_ONLINE_NAME");
+        if (n.isEmpty()) { n = "Trainer " + (100 + new java.util.Random().nextInt(900)); GameSettings.set(c, "DM_ONLINE_NAME", n); }
+        return n;
+    }
+    // a room's password stays out of env.txt (the debug report carries env.txt as settings.txt)
+    static String onlinePass(android.content.Context c) { return c.getSharedPreferences("online", 0).getString("pass", ""); }
+    static void onlineJoin(android.content.Context c, String code, String pass) {
+        GameSettings.set(c, "DM_ONLINE_ROOM", code); c.getSharedPreferences("online", 0).edit().putString("pass", pass).apply();
+        OnlineBridge.get().join(GameSettings.get(c, "DM_ONLINE_SERVER"), code, pass, onlineName(c), OnlineBridge.family(GameSettings.game(c)[0]), GameSettings.version(c));
+    }
+    private static void onlineLeave(Activity a) { OnlineBridge.get().leave(); GameSettings.set(a, "DM_ONLINE_ROOM", ""); a.getSharedPreferences("online", 0).edit().remove("pass").apply(); }
+    private static void onlinePlay(Activity a) {
+        heading(a, t(a, "Online play"));
+        note(a, t(a, "Link battles, trades and raids with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too."));
+        OnlineBridge b = OnlineBridge.get(); String srv = GameSettings.get(a, "DM_ONLINE_SERVER"); boolean up = b.port() > 0;
+        // (the bridge tells the page when the room changes; not while the player types in a field, which a redraw would empty)
+        OnlineBridge.listener = () -> a.runOnUiThread(() -> { if (dlg != null && dlg.isShowing() && page.equals("online") && !(a.getCurrentFocus() instanceof EditText)) redraw(); });
+        { LinearLayout c = card(a);
+          titleRow(a, c, srv.isEmpty() ? t(a, "No room server") : t(a, "Server: %s", srv), RESTART.contains("DM_ONLINE_SERVER") ? t(a, "Applies next start") : null);
+          EditText sv = draftField(a, c, t(a, "server address (like name.workers.dev)"), "server", srv.isEmpty() ? OnlineBridge.OFFICIAL : srv);   // (the project's own server offered; nothing connects until Save)
+          LinearLayout r = new LinearLayout(a); c.addView(r);
+          button(a, r, t(a, "Save"), true, () -> { String v = sv.getText().toString().trim().replaceAll("/+$", ""); draft.remove("server");
+              if (v.isEmpty() || v.equals(srv)) { go("online"); return; }
+              if (!srv.isEmpty()) onlineLeave(a);
+              GameSettings.set(a, "DM_ONLINE_SERVER", v); GameSettings.set(a, "DM_RELAY_ROOM", "");   // (the older online room would take local play over)
+              if (!GameSettings.get(a, "DM_LDN").equals("1")) { GameSettings.set(a, "DM_LDN", "1"); RESTART.add("DM_LDN"); say(t(a, "Local play is on now: online play runs through it.")); }
+              if (!up) RESTART.add("DM_ONLINE_SERVER"); browsed = null; browseNote = ""; go("online"); });
+          if (!srv.isEmpty()) button(a, r, t(a, "Clear"), false, () -> { onlineLeave(a); GameSettings.set(a, "DM_ONLINE_SERVER", ""); draft.remove("server"); browsed = null; RESTART.add("DM_ONLINE_SERVER"); go("online"); }); }
+        if (srv.isEmpty()) return;
+        { LinearLayout c = card(a); titleRow(a, c, t(a, "Your name in rooms"), null);
+          EditText nm = draftField(a, c, t(a, "your name"), "name", onlineName(a));
+          LinearLayout r = new LinearLayout(a); c.addView(r);
+          button(a, r, t(a, "Save"), false, () -> { String v = nm.getText().toString().trim(); if (!v.isEmpty()) GameSettings.set(a, "DM_ONLINE_NAME", v.length() > 32 ? v.substring(0, 32) : v); draft.remove("name"); go("online"); }); }
+        if (!up) { note(a, t(a, "Online play starts with the next start of the game: restart it (the card at the top), then come back here to find or make a room.")); return; }
+        if (!GameSettings.get(a, "DM_LDN").equals("1")) note(a, t(a, "Local play is off (above): turn it on and restart the game, or the game won't see the room."));
+        // the room this phone is in, and who else is
+        { LinearLayout c = card(a); OnlineBridge.State st = b.state(); OnlineBridge.Room rm = b.room(); String err = b.error();
+          String title, tag = null;
+          if (st == OnlineBridge.State.IN_ROOM && rm != null) { title = t(a, "Room \"%s\" · code %s", rm.name, rm.code); tag = t(a, "%d players", b.members().size()); }
+          else if (st == OnlineBridge.State.CONNECTING) title = t(a, "Connecting to the server…");
+          else if (st == OnlineBridge.State.RETRYING) title = err.equals("lost") ? t(a, "Connection lost: connecting again…") : t(a, "Can't reach the server: trying again…");
+          else if (st == OnlineBridge.State.REFUSED) title = err.equals("password") ? t(a, "Wrong password.") : err.equals("full") ? t(a, "The room is full.")
+              : err.equals("game") ? t(a, "That room is for another game.") : err.equals("gone") ? t(a, "That room doesn't exist any more.") : t(a, "The server turned the room down.");
+          else title = t(a, "Not in a room");
+          titleRow(a, c, title, tag);
+          if (st == OnlineBridge.State.IN_ROOM) {
+              String ver = GameSettings.version(a);
+              for (OnlineBridge.Member m : b.members()) {
+                  String l = m.id == b.myId() ? t(a, "%s (you)", m.name) : m.away ? t(a, "%s: connection lost, waiting for them", m.name)
+                      : !m.version.isEmpty() && !m.version.equals(ver) ? t(a, "%s: another game version (%s)", m.name, m.version) : m.name;
+                  TextView mt = text(a, "• " + l, 14, TEXT, false); mt.setPadding(0, dp(a, 4), 0, 0); c.addView(mt);
+              }
+              TextView h = text(a, t(a, "Now use the game's own local link options (link trades, link battles, raids): the others in the room are the players nearby."), 13, SUB, false);
+              h.setPadding(0, dp(a, 8), 0, 0); c.addView(h);
+          }
+          LinearLayout r = new LinearLayout(a); c.addView(r);
+          String code = b.code().isEmpty() ? GameSettings.get(a, "DM_ONLINE_ROOM") : b.code();
+          if (st == OnlineBridge.State.IN_ROOM) button(a, r, t(a, "Copy code"), false, () -> { android.content.ClipboardManager cm = (android.content.ClipboardManager) a.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+              if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("room", code)); say(t(a, "Room code %s copied.", code)); });
+          if (st == OnlineBridge.State.REFUSED && !code.isEmpty() && !err.equals("gone")) button(a, r, t(a, "Try again"), true, () -> { onlineJoin(a, code, onlinePass(a)); go("online"); });
+          if (st != OnlineBridge.State.OFF) button(a, r, t(a, "Leave room"), false, () -> { onlineLeave(a); go("online"); }); }
+        // the open rooms of this game (Sword and Shield together, Scarlet and Violet together: OnlineBridge.family)
+        { LinearLayout c = card(a); titleRow(a, c, t(a, "Open rooms"), null);
+          if (!browseNote.isEmpty()) { TextView n = text(a, browseNote, 13, SUB, false); n.setPadding(0, dp(a, 4), 0, 0); c.addView(n); }
+          EditText pw = browsed != null && !browsed.isEmpty() ? draftField(a, c, t(a, "password (for rooms with 🔒)"), "bpass", "") : null;
+          if (browsed != null) for (OnlineBridge.Room rm : browsed) {
+              LinearLayout row = new LinearLayout(a); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(0, dp(a, 6), 0, 0);
+              TextView rt = text(a, (rm.password ? "🔒 " : "") + rm.name + "\n" + t(a, "%d of %d players · version %s", rm.players, rm.max, rm.version.isEmpty() ? "?" : rm.version), 14, TEXT, false);
+              row.addView(rt, new LinearLayout.LayoutParams(0, -2, 1));
+              button(a, row, t(a, "Join"), true, () -> { String p = pw == null ? "" : pw.getText().toString();
+                  if (rm.password && p.isEmpty()) { say(t(a, "This room has a password: enter it above Join.")); return; }
+                  onlineJoin(a, rm.code, rm.password ? p : ""); go("online"); });
+              c.addView(row);
+          }
+          LinearLayout r = new LinearLayout(a); c.addView(r);
+          button(a, r, browsed == null ? t(a, "Find rooms") : t(a, "Refresh"), browsed == null, () -> { browseNote = t(a, "Looking for rooms…"); go("online");
+              String fam = OnlineBridge.family(GameSettings.game(a)[0]);
+              new Thread(() -> { List<OnlineBridge.Room> l = null; String note;
+                  try { l = OnlineBridge.rooms(srv, fam); note = l.isEmpty() ? t(a, "No open rooms for this game right now. Make one below, or join a friend's with its code.") : ""; }
+                  catch (Exception e) { note = t(a, "Can't reach the server (%s).", String.valueOf(e.getMessage())); }
+                  final List<OnlineBridge.Room> got = l; final String n = note;
+                  a.runOnUiThread(() -> { browsed = got; browseNote = n; if (dlg != null && dlg.isShowing() && page.equals("online")) redraw(); }); }, "online-rooms").start(); }); }
+        // a new room: its name, a password if wanted, listed or not
+        { LinearLayout c = card(a); titleRow(a, c, t(a, "Make a room"), null);
+          EditText nm = draftField(a, c, t(a, "room name"), "rname", t(a, "%s's room", onlineName(a)));
+          EditText pw = draftField(a, c, t(a, "password (optional)"), "rpass", "");
+          LinearLayout chips = new LinearLayout(a); chips.setPadding(0, dp(a, 10), 0, 0); c.addView(chips);
+          for (int k = 0; k < 2; k++) { boolean pub = k == 0; TextView p = pill(a, pub ? t(a, "Listed") : t(a, "Code only"), createPublic == pub);
+              p.setOnClickListener(v -> { createPublic = pub; redraw(); }); LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2); lp.rightMargin = dp(a, 8); chips.addView(p, lp); }
+          TextView d = text(a, createPublic ? t(a, "Listed: everyone playing this game sees it under Open rooms.") : t(a, "Code only: only players you give the code to can join."), 13, SUB, false);
+          d.setPadding(0, dp(a, 6), 0, 0); c.addView(d);
+          LinearLayout r = new LinearLayout(a); c.addView(r);
+          button(a, r, t(a, "Make the room"), true, () -> { String n = nm.getText().toString().trim(), p = pw.getText().toString(); boolean pub = createPublic;
+              String fam = OnlineBridge.family(GameSettings.game(a)[0]), ver = GameSettings.version(a); say(t(a, "Making the room…"));
+              new Thread(() -> { String code = null, why = null;
+                  try { code = OnlineBridge.create(srv, n.isEmpty() ? t(a, "%s's room", onlineName(a)) : n, fam, ver, p, pub); } catch (Exception e) { why = String.valueOf(e.getMessage()); }
+                  final String cd = code, w = why;
+                  a.runOnUiThread(() -> { if (cd == null) { say(t(a, "Can't reach the server (%s).", w)); return; }
+                      draft.remove("rname"); draft.remove("rpass"); onlineJoin(a, cd, p); say(t(a, "Room made. Its code is %s: give it to your friends.", cd)); go("online"); }); }, "online-make").start(); }); }
+        // a friend's room, by its code
+        { LinearLayout c = card(a); titleRow(a, c, t(a, "Join with a code"), null);
+          EditText cd = draftField(a, c, t(a, "room code"), "jcode", ""); EditText pw = draftField(a, c, t(a, "password (if it has one)"), "jpass", "");
+          LinearLayout r = new LinearLayout(a); c.addView(r);
+          button(a, r, t(a, "Join"), true, () -> { String v = cd.getText().toString().replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT);
+              if (!v.matches("[A-Z0-9]{4,12}")) { say(t(a, "Enter the room's code, like K7QX2M.")); return; }
+              draft.remove("jcode"); draft.remove("jpass"); onlineJoin(a, v, pw.getText().toString()); go("online"); }); }
     }
     // About: whether this copy is an official build (BuildSigner: signed with the release key), the credits, and the licences the APK carries (assets/licenses,
     //   build_apk.py). The app is GPL-3.0-or-later (its older code also MIT): its copyright and licence notice must stay with every copy, so a repack that strips this page breaks the licence
@@ -1073,7 +1210,7 @@ public final class GameMenu {
                 { "1", t(a, "Continue at once"), t(a, "Continue at once: your save loads by itself, unless you press a button first. From the next start") } });
         }
         heading(a, t(a, "Graphics driver"));
-        action(a, t(a, "Graphics driver"), DriverPackages.label(DriverPackages.current(a)), () -> go("driver"));
+        action(a, t(a, "Graphics driver"), DriverPackages.current(a).isEmpty() ? t(a, "The phone's own driver") : DriverPackages.label(DriverPackages.current(a)), () -> go("driver"));
         heading(a, t(a, "Language"));
         String[][] l = new String[T.LANGS.length][]; for (int i = 0; i < l.length; i++) l[i] = new String[] { T.LANGS[i][0], i == 0 ? t(a, "Auto") : T.LANGS[i][1], i == 0 ? t(a, "Auto (the phone's language)") : "" };
         choice(a, "DM_LANG", t(a, "Language"), l);
@@ -1083,7 +1220,7 @@ public final class GameMenu {
         // Quit (#317): the app otherwise stays in memory. Saves are committed atomically (hle_fs.c), so stopping at any moment keeps the last save the game made,
         //   as turning the console off does; what was not saved in the game is lost, which the card says
         action(a, t(a, "Quit the game"), t(a, "Closes the game completely"), () -> confirm(a, t(a, "Quit the game? Progress you have not saved in the game is lost, as on the console."),
-            t(a, "Quit"), () -> { a.finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }));
+            t(a, "Quit"), () -> { OnlineBridge.quit(); a.finishAndRemoveTask(); android.os.Process.killProcess(android.os.Process.myPid()); }));
         // Restart (the idea: DaKaufeeBoii's fork): the same stop, then the app opens again a moment later (an alarm, as the process that asks for the start is the one that ends)
         action(a, t(a, "Restart the game"), t(a, "Closes the game and opens it again: for settings that apply from the next start"), () -> confirm(a, t(a, "Restart the game? Progress you have not saved in the game is lost, as on the console."),
             t(a, "Restart"), () -> restartNow(a)));
@@ -1189,17 +1326,24 @@ public final class GameMenu {
                 { "1", t(a, "On"), t(a, "On: data the game places off the driver's alignment is copied on the GPU, after what the GPU wrote before it, instead of on the CPU (a test for exploding polygons on older Adreno phones)") } });
         }
     }
-    // the graphics driver: the phone's own, an installed package (Turnip, PanVK...), a new package from the file picker, or the releases page for this GPU; from the next start
+    // the graphics driver: the phone's own (the default, recommended), an installed package (Turnip, PanVK, RADV, a vendor's newer build: optional, for speed or a
+    //   drawing problem), a new package from the file picker, or the releases page for this GPU; from the next start. A package the app switched off (it failed:
+    //   drv_fallback.h, DriverCheck; DriverPackages.reconcile) is said first, with why; one built for another GPU family is marked, and refused when chosen
     private static void driver(Activity a) {
-        List<String[]> pk = DriverPackages.installed(a); String cur = DriverPackages.current(a); String[] src = DriverPackages.source(a);
+        DriverPackages.reconcile(a);
+        List<String[]> pk = DriverPackages.installed(a); String cur = DriverPackages.current(a); String[] src = DriverPackages.source(a); String fail = DriverPackages.failed(a);
         heading(a, t(a, "Graphics driver"));
         if (RESTART.contains("driver")) note(a, t(a, "The new driver is used from the next start."));
-        driverRow(a, t(a, "The phone's own driver"), cur.isEmpty(), () -> DriverPackages.useSystem(a));
-        for (String[] p : pk) driverRow(a, p[0], p[1].equals(cur), () -> { String why = DriverPackages.mismatch(a, new File(p[1]));
-            if (why != null) android.widget.Toast.makeText(a, t(a, "Not used:") + " " + why, android.widget.Toast.LENGTH_LONG).show(); else DriverPackages.use(a, new File(p[1])); });
+        if (!fail.isEmpty()) note(a, t(a, "A driver package did not work on this phone and was switched off, so the phone's own driver is used:") + " " + fail);
+        note(a, t(a, "The phone's own driver is the default and the safest choice. A driver package is optional: some make the game faster or fix drawing problems on some phones. If one fails, the game goes back to the phone's own driver by itself."));
+        driverRow(a, t(a, "The phone's own driver"), t(a, "Recommended"), cur.isEmpty(), () -> DriverPackages.useSystem(a));
+        for (String[] p : pk) { boolean other = DriverPackages.mismatch(a, new File(p[1])) != null;
+            driverRow(a, p[0], other ? t(a, "Not for this GPU") : t(a, "Optional"), p[1].equals(cur), () -> { File f = new File(p[1]); String why = DriverPackages.mismatch(a, f); if (why == null) why = DriverPackages.problem(a, f);
+                if (why != null) android.widget.Toast.makeText(a, t(a, "Not used:") + " " + why, android.widget.Toast.LENGTH_LONG).show(); else DriverPackages.use(a, f); }); }
         LinearLayout r = new LinearLayout(a); body.addView(r);
         button(a, r, t(a, "Install a driver package (.zip)"), true, () -> pick(a, Intent.ACTION_OPEN_DOCUMENT, null, REQ_DRIVER));
         if (src != null) button(a, r, src[0], false, () -> a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(src[1]))));
+        note(a, DriverPackages.about(a));
         if (DriverPackages.isTurnip(cur)) {
             heading(a, t(a, "Turnip options (from the next start)"));
             Set<String> on = DriverPackages.turnipOptions(a);
@@ -1210,8 +1354,8 @@ public final class GameMenu {
         }
         LinearLayout d = new LinearLayout(a); body.addView(d); button(a, d, t(a, "Done"), false, () -> go("system"));
     }
-    private static void driverRow(Activity a, String name, boolean on, Runnable use) {
-        LinearLayout c = card(a); LinearLayout row = titleRow(a, c, name, null);
+    private static void driverRow(Activity a, String name, String tag, boolean on, Runnable use) {
+        LinearLayout c = card(a); LinearLayout row = titleRow(a, c, name, tag);
         if (on) { row.addView(text(a, "✓", 18, accent(a), true)); c.setBackground(round(CARD, dp(a, 16), dp(a, 2), accent(a))); }
         c.setOnClickListener(v -> { use.run(); RESTART.add("driver"); redraw(); });
     }

@@ -1,6 +1,6 @@
 # Troubleshooting Lumiose Native
 
-What to do when Pokémon Legends: Z-A doesn't start, looks wrong or runs badly on your phone. Written for Lumiose Native **0.5**.
+What to do when Pokémon Legends: Z-A doesn't start, looks wrong or runs badly on your phone. Written for Lumiose Native **0.8**.
 
 Lumiose Native's issue page is closed, so this page is the main help. Work through **First steps** before anything else, then find your phone's graphics chip below.
 
@@ -44,6 +44,8 @@ All under ☰ → Performance.
 | Setting | When to change it |
 | --- | --- |
 | Graphics | Start with **Auto**; try **Low** if the game is slow or hot. |
+| Shadows | **Low** has softer shadow edges and is lighter on the GPU. From the next start. |
+| Frame rate | **30** is the default and the steadiest. **60** is experimental: when the phone can't keep up, the game runs in slow motion. **Dynamic** stays at 30 in this game. |
 | Textures | **Half** uses less memory. Try it if the game closes. |
 
 Turn on ☰ → Display → **Performance overlay** to see the frame rate, temperature, GPU and free memory while you change settings.
@@ -64,7 +66,7 @@ Arm's own Mali driver causes most Mali problems. The **PanVK** driver is the usu
 
 | Problem | What to try |
 | --- | --- |
-| The game closes, draws white, or misses objects | Untested on Mali. Try **PanVK** (☰ → System → Graphics driver): faux123's for newer Malis, FristOneRR's for older ones. |
+| The game closes, draws white, or misses objects | Tested on one Mali-G720 phone only. Try **PanVK** (☰ → System → Graphics driver): faux123's for newer Malis, FristOneRR's for older ones. |
 
 ### Xclipse (Samsung Exynos)
 
@@ -99,7 +101,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 | Problem | What to try |
 | --- | --- |
 | Setup runs for over an hour | Known: the shader step is very slow on a phone. Keep the phone plugged in with the setup screen open. |
-| Problems after the first in-game screen | Gameplay past the first screen was untested in 0.5. Expect problems; a debug report helps anyone helping you. |
+| Problems while playing | Gameplay is still lightly tested. Expect problems; a debug report helps anyone helping you. |
 
 ## Mods and cheats
 
@@ -110,7 +112,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 
 ## If nothing helps
 
-☰ → System → **Make a debug report** saves your logs and your phone's GPU and driver details in one ZIP in `Download/`. It contains no game files or saves. Give it to someone helping you, for example in a community thread about Lumiose Native. If the app opens a GitHub page afterwards, you can close it: the issue page is closed, and the ZIP is already saved.
+☰ → System → **Make a debug report** saves your logs and your phone's GPU and driver details in one ZIP in `Download/` (`PokemonLegendsZA-debug-report.zip`), and the app shows where it saved it. It contains no game files or saves. Give it to someone helping you, for example in a community thread about Lumiose Native.
 
 The logs are also in `Documents/Lumiose Native/Logs/`. After a crash, the `…-log-previous.txt` file is the run that crashed.
 

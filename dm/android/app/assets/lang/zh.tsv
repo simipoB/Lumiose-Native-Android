@@ -92,7 +92,6 @@ Cancel	取消
 Capture a frame	捕获单帧
 Capturing in 3 seconds: close the menu.	三秒后开始捕获，请关闭菜单。
 Change player	切换玩家
-Change the driver (only if the game does not start)	更换驱动（仅游戏无法启动时使用）
 Check for updates	检查更新
 Checking…	正在检查…
 Choose	选择
@@ -151,7 +150,6 @@ Dynamic	动态
 Dynamic: 60 where the phone can, 30 where it cannot, at the full picture; game speed stays right	动态：能跑 60 则 60，否则 30，画质不变，游戏速度正常
 Edge-run	边缘冲刺
 Edit notes	编辑备注
-Enter both the server and the room code.	请同时填写服务器地址和房间码。
 Every pass	全部通道
 Every pass: the safest picture, slower	每次通道：画面稳定性最高，速度较慢
 Exact infinities in shaders	着色器精确无穷值
@@ -359,7 +357,6 @@ Performance: handheld: 720p and the game's lighter settings: cooler and steadier
 Performance: the 3D at 720p: cooler and steadier (the HUD and text stay sharp)	性能优先：3D 使用 720p，发热更低、更稳定（HUD 和文字清晰）
 Picture	画面
 Play	开始游戏
-Play the game's local link battles, trades and raids with friends anywhere: everyone enters the same room server and room code. Host your own server (dm/server in the project: Railway or any PC). Mods must be off.	可与各地好友进行本地联机对战、交换、团本；所有人填入相同服务器与房间码。可自行搭建服务器（项目内 dm/server：Railway 或任意电脑），模组必须关闭。
 Player %d	玩家 %d
 Player: %s	玩家：%s
 Player: %s. Players are changed on the setup screen, with the game closed.	玩家：%s。切换玩家需要关闭游戏，在部署界面操作。
@@ -528,13 +525,11 @@ never fade	不渐隐
 none chosen	未选择
 none chosen (.nsp / .xci: base game, update %s, DLC)	未选择（.nsp / .xci：本体、更新包 %s、DLC）
 off	关闭
-off (local play on this Wi-Fi)	关闭（在此 Wi‑Fi 启用本地联机）
 or	或者
 pack the shaders	打包着色器
 read the captured shaders	读取已捕获着色器
 rewrite the code	重写代码
 room code	房间码
-server (address:port)	服务器（地址:端口）
 shares files with %d other mod(s)	与另外 %d 个模组存在文件冲突
 the game's own (100 %)	游戏原生（100%）
 the phone's own Vulkan driver	本机自带 Vulkan 驱动
@@ -645,7 +640,6 @@ Keep unused depth in tile memory	不使用的深度数据保留在 tile 内存�
 Last time, the game stopped (%s). A debug report collects the logs and Android's crash record into one file for a GitHub issue. No game files or saves are included.	上次游戏意外停止（%s）。调试报告会把日志和 Android 的崩溃记录收集到一个文件中，用于提交 GitHub 问题。不含游戏文件和存档。
 Later	稍后
 Local play (Online) must be on Solo or On for Invite Others to open.	要打开“邀请其他人”，本地联机（在线）必须设为“单人”或“开启”。
-Local play is off while a cheat is on.	开启金手指时本地联机关闭。
 Local play: Solo	本地联机：单人
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip), and a GitHub issue with them filled in. No game files or saves.	日志、Android 崩溃记录以及本机 GPU 和驱动信息，合并为下载目录中的一个文件（以 debug-report.zip 结尾的 ZIP），并生成已填好信息的 GitHub 问题。不含游戏文件和存档。
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip). No game files or saves.	日志、Android 崩溃记录以及本机 GPU 和驱动信息，合并为下载目录中的一个文件（以 debug-report.zip 结尾的 ZIP）。不含游戏文件和存档。
@@ -832,6 +826,98 @@ A elsewhere	其他为A
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	其他为A：点按其他任何菜单都会按下A（与1.1.14相同）
 Every menu	所有菜单
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	所有菜单：在任何菜单中点按都会选择手指下的项目（可能选错）
+Play with friends over a VPN	通过 VPN 与好友联机
+Local play with friends anywhere, without a server: install a VPN app such as Tailscale on both phones, sign in to the same network, and enter your friend's address here (as the VPN app shows it, like 100.101.102.103). Local play must be on. Separate more than one address with commas.	无需服务器，与任何地方的好友进行本地联机：在两部手机上安装 Tailscale 等 VPN 应用，登录同一个网络，然后在此输入好友的地址（即 VPN 应用中显示的地址，例如 100.101.102.103）。需要开启本地联机。多个地址用逗号分隔。
+No friend's address (Wi-Fi only)	未设置好友地址（仅 Wi-Fi）
+Friends: %s	好友：%s
+friend's address (100.x.y.z)	好友地址（100.x.y.z）
+Enter the address as numbers, like 100.101.102.103.	请用数字输入地址，例如 100.101.102.103。
+Plays with ZA Recomp on PC too (Pokémon Legends: Z-A 2.0.2): on the same Wi-Fi, Link Play > Nearby Players finds each other. Over a VPN, enter the PC's VPN address below; nothing needs setting on the PC.	也能与 PC 上的 ZA Recomp 联机（宝可梦传说 Z-A 2.0.2）：在同一 Wi-Fi 下，通过“连接游玩”>“附近的玩家”即可找到对方。使用 VPN 时，在下方输入 PC 的 VPN 地址；PC 端无需设置。
+Steady picture	画面稳定
+Off: every frame as the game draws it	关：按游戏绘制的原样显示每一帧
+On: spots that flicker every frame are held steady	开：每帧闪烁的区域保持稳定
+For spots that flicker every frame (a shadow, a light or a texture that comes and goes): they are shown steady, and the log notes where they were, for bug reports. A little more work for the GPU.	针对每帧闪烁的区域（时有时无的阴影、灯光或贴图）：将其稳定显示，并在日志中记录位置，便于报告问题。GPU 负担略有增加。
+Online play	在线联机
+Link battles, trades and raids with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too.	通过房间服务器，与任何地方的玩家进行本地联机对战、交换和团体战。完全免费：几分钟就能在 Cloudflare 上搭建自己的服务器（项目的 dm/server 文件夹里有说明），也可以用朋友的。移动数据也能用。
+No room server	没有房间服务器
+Server: %s	服务器：%s
+server address (like name.workers.dev)	服务器地址（例如 name.workers.dev）
+Local play is on now: online play runs through it.	已打开本地联机：在线联机通过它进行。
+Your name in rooms	你在房间里的名字
+your name	你的名字
+Online play starts with the next start of the game: restart it (the card at the top), then come back here to find or make a room.	在线联机从下次启动游戏开始生效：请重启游戏（顶部的卡片），然后回到这里寻找或创建房间。
+Local play is off (above): turn it on and restart the game, or the game won't see the room.	本地联机已关闭（上方）：请打开它并重启游戏，否则游戏看不到房间。
+Room "%s" · code %s	房间“%s” · 房间码 %s
+%d players	%d 名玩家
+Connecting to the server…	正在连接服务器…
+Connection lost: connecting again…	连接已断开：正在重新连接…
+Can't reach the server: trying again…	无法连接服务器：正在重试…
+Wrong password.	密码错误。
+The room is full.	房间已满。
+That room is for another game.	那个房间属于另一个游戏。
+That room doesn't exist any more.	那个房间已经不存在了。
+The server turned the room down.	服务器拒绝了加入房间。
+Not in a room	不在房间里
+%s (you)	%s（你）
+%s: connection lost, waiting for them	%s：连接已断开，正在等待
+%s: another game version (%s)	%s：游戏版本不同（%s）
+Now use the game's own local link options (link trades, link battles, raids): the others in the room are the players nearby.	现在使用游戏自带的本地联机选项（联机交换、联机对战、团体战）：房间里的其他人就是附近的玩家。
+Copy code	复制房间码
+Room code %s copied.	已复制房间码 %s。
+Try again	重试
+Open rooms	公开房间
+password (for rooms with 🔒)	密码（用于带 🔒 的房间）
+%d of %d players · version %s	%d/%d 名玩家 · 版本 %s
+This room has a password: enter it above Join.	这个房间有密码：请在“加入”上方输入。
+Find rooms	查找房间
+Refresh	刷新
+Looking for rooms…	正在查找房间…
+No open rooms for this game right now. Make one below, or join a friend's with its code.	目前这个游戏没有公开房间。可以在下方创建一个，或用房间码加入朋友的房间。
+Can't reach the server (%s).	无法连接服务器（%s）。
+Make a room	创建房间
+room name	房间名
+%s's room	%s的房间
+password (optional)	密码（可选）
+Listed	公开
+Code only	仅限房间码
+Listed: everyone playing this game sees it under Open rooms.	公开：玩这个游戏的所有人都能在“公开房间”里看到它。
+Code only: only players you give the code to can join.	仅限房间码：只有你给了房间码的玩家才能加入。
+Make the room	创建
+Making the room…	正在创建房间…
+Room made. Its code is %s: give it to your friends.	房间已创建。房间码是 %s：把它告诉你的朋友。
+Join with a code	用房间码加入
+password (if it has one)	密码（如果有）
+Enter the room's code, like K7QX2M.	请输入房间码，例如 K7QX2M。
+This is the older online room. Online play above replaces it: leave it, then use a room server.	这是旧的在线房间。上方的在线联机取代了它：请退出它，然后使用房间服务器。
+this driver needs a newer Android (API level %s)	此驱动需要更新的 Android（API 级别 %s）
+this driver is for %s GPUs, and this phone has a %s GPU	此驱动适用于 %s GPU，而本机是 %s GPU
+the driver check found no GPU with it	驱动检查未能通过它找到 GPU
+it closed the driver check while starting the GPU	它在启动 GPU 时使驱动检查关闭
+Verified: %s (SHA-256 matches the release).	已验证：%s（SHA-256 与发布版本一致）。
+Switched off because it did not work: %s	因无法使用已关闭：%s
+Recommended	推荐
+Optional	可选
+Not for this GPU	不适用于此 GPU
+For Xclipse (Exynos 2200 and newer): Mesa RADV for Xclipse (experimental), or a newer Samsung driver package taken from newer phone firmware.	适用于 Xclipse（Exynos 2200 及更新）：Mesa RADV for Xclipse（实验性），或从更新固件中提取的较新三星驱动包。
+For Adreno 6xx, 7xx and 8xx: Mesa Turnip packages (often faster, and they fix some drawing problems). A newer Qualcomm driver package also works.	适用于 Adreno 6xx、7xx 和 8xx：Mesa Turnip 驱动包（通常更快，也能修复部分画面问题）。较新的高通驱动包也可用。
+Could not read %s: %s	无法读取 %s：%s
+Change the driver (optional: for speed, or if the game does not start)	更换驱动（可选：为了速度，或游戏无法启动时）
+%s is not a library	%s 不是库文件
+%s is not a driver package (no meta.json naming its library)	%s 不是驱动包（没有指明其库文件的 meta.json）
+%s is not a Vulkan driver	%s 不是 Vulkan 驱动
+The phone's own driver is the default and the safest choice. A driver package is optional: some make the game faster or fix drawing problems on some phones. If one fails, the game goes back to the phone's own driver by itself.	本机自带驱动是默认且最稳妥的选择。驱动包是可选的：在部分手机上能让游戏更快或修复画面问题。若驱动包出错，游戏会自动改回本机自带驱动。
+The graphics driver package %s did not work on this phone, so the phone's own driver is used again. The Graphics driver settings say why.	图形驱动包 %s 在本机上无法使用，已改回本机自带驱动。原因见“图形驱动”设置。
+The chosen graphics driver did not pass the check on this phone, so the phone's own driver is used. The menu's Graphics driver page says why.	所选图形驱动未通过本机检查，已改用本机自带驱动。原因见菜单的“图形驱动”页面。
+Start the game once so the app knows this phone's GPU and can tell which packages fit it.	先启动一次游戏，应用才能识别本机 GPU 并判断哪些驱动包适用。
+Not a known PanVK release (SHA-256 %s…): download drivers only from the developer's own Releases page (FristOneRR or faux123).	不是已知的 PanVK 发布版本（SHA-256 %s…）：请只从开发者本人的 Releases 页面（FristOneRR 或 faux123）下载驱动。
+No driver packages exist for PowerVR GPUs yet: the phone's own driver is used.	目前还没有适用于 PowerVR GPU 的驱动包：使用本机自带驱动。
+Mesa RADV for Xclipse (experimental) or a newer Samsung driver package may help: choose its .zip as the graphics driver. If it does not work, the app goes back to the phone's own driver by itself.	Mesa RADV for Xclipse（实验性）或较新的三星驱动包可能有帮助：选择其 .zip 作为图形驱动。若无法使用，应用会自动改回本机自带驱动。
+For Mali: Mesa PanVK packages. They draw the game where Arm's own driver shows a white or black screen; on most phones they are slower.	适用于 Mali：Mesa PanVK 驱动包。在 Arm 自带驱动出现白屏或黑屏时也能正常绘制游戏；在大多数手机上会更慢。
+Driver %s not installed: %s. The phone's own driver stays.	驱动 %s 未安装：%s。继续使用本机自带驱动。
+Driver %s installed: it is used from the next start. If the game does not start with it, the app goes back to the phone's own driver by itself.	驱动 %s 已安装：下次启动时生效。若用它无法启动游戏，应用会自动改回本机自带驱动。
+Driver %s installed, but not used: %s. The phone's own driver stays.	驱动 %s 已安装，但不会使用：%s。继续使用本机自带驱动。
+A driver package did not work on this phone and was switched off, so the phone's own driver is used:	某个驱动包在本机上无法使用，已关闭，现使用本机自带驱动：
+%s is not built for this phone's processor (64-bit ARM)	%s 不是为本机处理器（64 位 ARM）构建的
 Preparing your mods' code for this phone...	正在为这部手机准备模组代码...
 Could not prepare a mod's code (%s); that mod's code stays off.	无法准备某个模组的代码（%s）；该模组的代码保持关闭。
 This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	此模组会加入自己的代码。这类模组（例如 Pokémon Compass）可能需要新游戏：在开启模组时，未使用该模组的存档可能无法读取。你的存档不会被更改：关闭模组即可继续玩原来的存档。

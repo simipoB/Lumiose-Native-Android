@@ -119,7 +119,6 @@ Cancel	취소
 Capture a frame	프레임 캡처
 Capturing in 3 seconds: close the menu.	3초 후 캡처해요. 메뉴를 닫으세요.
 Change player	플레이어 변경
-Change the driver (only if the game does not start)	드라이버 변경 (게임이 시작되지 않을 때만)
 Cheats	치트
 Cheats (%d on)	치트 (%d개 켜짐)
 Cheats in the Atmosphère format ([Name], then its codes), made for %s %s. Files go in Android/data/%s/%s/cheats/.	Atmosphère 형식([이름] 다음에 코드)의 치트로, %s %s용이에요. 파일은 Android/data/%s/%s/cheats/에 넣으세요.
@@ -204,7 +203,6 @@ Dynamic: 60 where the phone can, 30 where it cannot, at the full picture; game s
 Each frame took %s ms of CPU and %s ms of GPU time (a frame has 33 ms at 30 fps).	프레임당 CPU %s ms, GPU %s ms가 걸렸어요 (30 fps에서 한 프레임은 33 ms).
 Edge-run	가장자리 대시
 Edit notes	메모 편집
-Enter both the server and the room code.	서버와 방 코드를 모두 입력하세요.
 Every pass	모든 패스
 Every pass: the safest picture, slower	모든 패스: 가장 안전한 화면, 더 느림
 Every shader this phone has used is built before the game starts, on all cores: a short wait, then nothing missing or stuttering	이 휴대폰이 사용한 모든 셰이더를 게임 시작 전에 모든 코어로 만들어요. 잠깐 기다리면 빠지거나 끊기는 것이 없어요
@@ -299,7 +297,6 @@ Like rumble: off when Rumble is Off	진동과 동일: 진동이 꺼짐이면 꺼
 Load order: higher wins	로드 순서: 높은 쪽이 우선
 Local play	로컬 플레이
 Local play (Online) must be on Solo or On for Invite Others to open.	다른 사람 초대가 열리려면 로컬 플레이(온라인)가 솔로 또는 켜짐이어야 해요.
-Local play is off while a cheat is on.	치트가 켜져 있는 동안은 로컬 플레이가 꺼져요.
 Local play: Solo	로컬 플레이: 솔로
 Locked for now	지금은 잠겨 있음
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip), and a GitHub issue with them filled in. No game files or saves.	로그, Android 크래시 기록, 이 휴대폰의 GPU와 드라이버 정보를 Download의 파일 하나(debug-report.zip으로 끝나는 ZIP)로 모으고, 그 내용이 채워진 GitHub 이슈를 만들어요. 게임 파일과 세이브는 포함되지 않아요.
@@ -459,7 +456,6 @@ Play	플레이
 Play it	재생
 Play it: the opening with the logos, as on the console	재생: 로고가 나오는 오프닝, 본체와 동일
 Play normally for about two minutes: the game measures how this phone handles it (loading screens and a hot phone don't count) and picks the quality that holds 30 fps steadily, from the next start. With Graphics on Auto.	약 2분 동안 평소처럼 플레이하세요. 게임이 이 휴대폰이 얼마나 잘 처리하는지 측정하고 (로딩 화면과 뜨거운 상태는 제외) 30 fps를 안정적으로 유지하는 품질을 다음 실행부터 골라 줘요. 그래픽이 자동일 때 사용해요.
-Play the game's local link battles, trades and raids with friends anywhere: everyone enters the same room server and room code. Host your own server (dm/server in the project: Railway or any PC). Mods must be off.	어디서든 친구와 게임의 로컬 통신 대전, 교환, 레이드를 즐기세요. 모두 같은 방 서버와 방 코드를 입력해요. 직접 서버를 운영할 수 있어요 (프로젝트의 dm/server: Railway 또는 아무 PC). 모드는 꺼야 해요.
 Player %d	플레이어 %d
 Player: %s	플레이어: %s
 Player: %s. Players are changed on the setup screen, with the game closed.	플레이어: %s. 플레이어는 게임을 닫은 상태에서 준비 화면에서 바꿔요.
@@ -714,7 +710,6 @@ never fade	페이드 안 함
 none chosen	선택 안 됨
 not needed for a .nup file	.nup 파일에는 필요 없음
 off	꺼짐
-off (local play on this Wi-Fi)	꺼짐 (이 Wi-Fi에서 로컬 플레이)
 pack the shaders	셰이더 묶기
 prod.keys from your own Switch (and title.keys if your dump needs it).	내 Switch의 prod.keys (덤프에 필요하면 title.keys도).
 quality tier: low	품질 등급: 낮음
@@ -723,7 +718,6 @@ quality tier: top	품질 등급: 최상
 read the captured shaders	캡처한 셰이더 읽기
 rewrite the code	코드 다시 쓰기
 room code	방 코드
-server (address:port)	서버 (주소:포트)
 shares files with %d other mod(s)	다른 모드 %d개와 파일을 공유해요
 the GPU stopped working	GPU가 작동을 멈췄어요
 the copy of %s stopped early (%s of %s MB): choose it again, ideally from the phone's own storage	%s 복사가 도중에 멈췄어요 (%s MB / %s MB). 가능하면 휴대폰 저장소에서 다시 선택하세요
@@ -753,6 +747,98 @@ A elsewhere	다른 곳은 A
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	다른 곳은 A: 다른 메뉴를 탭하면 A를 눌러요 (1.1.14와 같아요)
 Every menu	모든 메뉴
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	모든 메뉴: 어떤 메뉴에서든 손가락 아래 항목을 골라요 (다른 항목을 고를 수 있어요)
+Play with friends over a VPN	VPN으로 친구와 플레이
+Local play with friends anywhere, without a server: install a VPN app such as Tailscale on both phones, sign in to the same network, and enter your friend's address here (as the VPN app shows it, like 100.101.102.103). Local play must be on. Separate more than one address with commas.	서버 없이 어디에 있는 친구와도 로컬 플레이: 두 휴대폰에 Tailscale 같은 VPN 앱을 설치하고 같은 네트워크에 로그인한 뒤, 여기에 친구의 주소(VPN 앱에 표시되는 주소, 예: 100.101.102.103)를 입력하세요. 로컬 플레이가 켜져 있어야 합니다. 여러 주소는 쉼표로 구분합니다.
+No friend's address (Wi-Fi only)	친구 주소 없음(Wi-Fi만)
+Friends: %s	친구: %s
+friend's address (100.x.y.z)	친구 주소(100.x.y.z)
+Enter the address as numbers, like 100.101.102.103.	주소를 숫자로 입력하세요(예: 100.101.102.103).
+Plays with ZA Recomp on PC too (Pokémon Legends: Z-A 2.0.2): on the same Wi-Fi, Link Play > Nearby Players finds each other. Over a VPN, enter the PC's VPN address below; nothing needs setting on the PC.	PC의 ZA Recomp와도 플레이할 수 있습니다(Pokémon LEGENDS Z-A 2.0.2): 같은 Wi-Fi에서는 통신 플레이 > 근처의 사람에서 서로 찾을 수 있습니다. VPN을 쓰면 아래에 PC의 VPN 주소를 입력하세요. PC에서는 설정할 것이 없습니다.
+Steady picture	화면 안정화
+Off: every frame as the game draws it	끔: 게임이 그린 그대로의 프레임
+On: spots that flicker every frame are held steady	켬: 매 프레임 깜박이는 부분을 안정적으로 표시
+For spots that flicker every frame (a shadow, a light or a texture that comes and goes): they are shown steady, and the log notes where they were, for bug reports. A little more work for the GPU.	매 프레임 깜박이는 부분(그림자, 빛, 나타났다 사라지는 텍스처)을 안정적으로 보여 주고, 버그 신고를 위해 그 위치를 로그에 남깁니다. GPU 작업이 조금 늘어납니다.
+Online play	온라인 플레이
+Link battles, trades and raids with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too.	방 서버를 통해 어디에 있는 플레이어와도 로컬 통신 배틀, 교환, 레이드를 할 수 있습니다. 무료입니다: Cloudflare에 몇 분 만에 자신의 서버를 만들 수 있고(프로젝트의 dm/server 폴더에 방법이 있습니다), 친구의 서버를 써도 됩니다. 모바일 데이터에서도 됩니다.
+No room server	방 서버 없음
+Server: %s	서버: %s
+server address (like name.workers.dev)	서버 주소 (예: name.workers.dev)
+Local play is on now: online play runs through it.	로컬 플레이를 켰습니다: 온라인 플레이는 로컬 플레이를 통해 작동합니다.
+Your name in rooms	방에서 쓸 이름
+your name	이름
+Online play starts with the next start of the game: restart it (the card at the top), then come back here to find or make a room.	온라인 플레이는 다음 실행부터 시작됩니다: 게임을 다시 시작한 뒤(위의 카드) 여기로 돌아와 방을 찾거나 만드세요.
+Local play is off (above): turn it on and restart the game, or the game won't see the room.	로컬 플레이가 꺼져 있습니다(위): 켜고 게임을 다시 시작하세요. 그러지 않으면 게임에서 방이 보이지 않습니다.
+Room "%s" · code %s	방 "%s" · 코드 %s
+%d players	%d명
+Connecting to the server…	서버에 연결하는 중…
+Connection lost: connecting again…	연결이 끊겼습니다: 다시 연결하는 중…
+Can't reach the server: trying again…	서버에 연결할 수 없습니다: 다시 시도하는 중…
+Wrong password.	비밀번호가 틀렸습니다.
+The room is full.	방이 가득 찼습니다.
+That room is for another game.	그 방은 다른 게임용입니다.
+That room doesn't exist any more.	그 방은 더 이상 없습니다.
+The server turned the room down.	서버가 방 참가를 거절했습니다.
+Not in a room	방에 들어가 있지 않음
+%s (you)	%s (나)
+%s: connection lost, waiting for them	%s: 연결 끊김, 기다리는 중
+%s: another game version (%s)	%s: 다른 게임 버전 (%s)
+Now use the game's own local link options (link trades, link battles, raids): the others in the room are the players nearby.	이제 게임의 로컬 통신 메뉴(통신 교환, 통신 배틀, 레이드)를 사용하세요: 방의 다른 사람들이 근처 플레이어가 됩니다.
+Copy code	코드 복사
+Room code %s copied.	방 코드 %s를 복사했습니다.
+Try again	다시 시도
+Open rooms	열린 방
+password (for rooms with 🔒)	비밀번호 (🔒 방용)
+%d of %d players · version %s	%d/%d명 · 버전 %s
+This room has a password: enter it above Join.	이 방에는 비밀번호가 있습니다: 참가 위에 입력하세요.
+Find rooms	방 찾기
+Refresh	새로 고침
+Looking for rooms…	방을 찾는 중…
+No open rooms for this game right now. Make one below, or join a friend's with its code.	지금 이 게임의 열린 방이 없습니다. 아래에서 만들거나 친구의 방에 코드로 참가하세요.
+Can't reach the server (%s).	서버에 연결할 수 없습니다 (%s).
+Make a room	방 만들기
+room name	방 이름
+%s's room	%s의 방
+password (optional)	비밀번호 (선택)
+Listed	공개
+Code only	코드로만
+Listed: everyone playing this game sees it under Open rooms.	공개: 이 게임을 하는 모두가 열린 방에서 볼 수 있습니다.
+Code only: only players you give the code to can join.	코드로만: 코드를 알려 준 플레이어만 참가할 수 있습니다.
+Make the room	방 만들기
+Making the room…	방을 만드는 중…
+Room made. Its code is %s: give it to your friends.	방을 만들었습니다. 코드는 %s입니다: 친구에게 알려 주세요.
+Join with a code	코드로 참가
+password (if it has one)	비밀번호 (있는 경우)
+Enter the room's code, like K7QX2M.	방 코드를 입력하세요 (예: K7QX2M).
+This is the older online room. Online play above replaces it: leave it, then use a room server.	이것은 이전 온라인 방입니다. 위의 온라인 플레이가 이를 대신합니다: 방을 나간 뒤 방 서버를 사용하세요.
+this driver needs a newer Android (API level %s)	이 드라이버는 더 최신 Android(API 레벨 %s)가 필요해요
+this driver is for %s GPUs, and this phone has a %s GPU	이 드라이버는 %s GPU용이고, 이 휴대폰의 GPU는 %s예요
+the driver check found no GPU with it	드라이버 검사에서 이 드라이버로 GPU를 찾지 못했어요
+it closed the driver check while starting the GPU	GPU를 시작하는 중에 드라이버 검사를 종료시켰어요
+Verified: %s (SHA-256 matches the release).	확인됨: %s (SHA-256이 릴리스와 일치해요).
+Switched off because it did not work: %s	작동하지 않아 꺼졌어요: %s
+Recommended	권장
+Optional	선택
+Not for this GPU	이 GPU용이 아님
+For Xclipse (Exynos 2200 and newer): Mesa RADV for Xclipse (experimental), or a newer Samsung driver package taken from newer phone firmware.	Xclipse(Exynos 2200 이상)용: Mesa RADV for Xclipse(실험적) 또는 더 새로운 펌웨어에서 추출한 최신 삼성 드라이버 패키지.
+For Adreno 6xx, 7xx and 8xx: Mesa Turnip packages (often faster, and they fix some drawing problems). A newer Qualcomm driver package also works.	Adreno 6xx, 7xx, 8xx용: Mesa Turnip 패키지(대개 더 빠르고 일부 그래픽 문제도 고쳐요). 최신 Qualcomm 드라이버 패키지도 쓸 수 있어요.
+Could not read %s: %s	%s을(를) 읽을 수 없어요: %s
+Change the driver (optional: for speed, or if the game does not start)	드라이버 변경(선택: 속도를 위해, 또는 게임이 시작되지 않을 때)
+%s is not a library	%s은(는) 라이브러리가 아니에요
+%s is not a driver package (no meta.json naming its library)	%s은(는) 드라이버 패키지가 아니에요(라이브러리를 지정한 meta.json이 없어요)
+%s is not a Vulkan driver	%s은(는) Vulkan 드라이버가 아니에요
+The phone's own driver is the default and the safest choice. A driver package is optional: some make the game faster or fix drawing problems on some phones. If one fails, the game goes back to the phone's own driver by itself.	휴대폰 자체 드라이버가 기본값이고 가장 안전한 선택이에요. 드라이버 패키지는 선택 사항이에요: 일부 휴대폰에서는 게임이 더 빨라지거나 그래픽 문제가 고쳐져요. 패키지가 실패하면 게임이 알아서 휴대폰 자체 드라이버로 돌아가요.
+The graphics driver package %s did not work on this phone, so the phone's own driver is used again. The Graphics driver settings say why.	그래픽 드라이버 패키지 %s이(가) 이 휴대폰에서 작동하지 않아 휴대폰 자체 드라이버를 다시 사용해요. 이유는 그래픽 드라이버 설정에서 볼 수 있어요.
+The chosen graphics driver did not pass the check on this phone, so the phone's own driver is used. The menu's Graphics driver page says why.	선택한 그래픽 드라이버가 이 휴대폰에서 검사를 통과하지 못해 휴대폰 자체 드라이버를 사용해요. 이유는 메뉴의 그래픽 드라이버 페이지에서 볼 수 있어요.
+Start the game once so the app knows this phone's GPU and can tell which packages fit it.	게임을 한 번 실행하면 앱이 이 휴대폰의 GPU를 알게 되어 맞는 패키지를 알려 줄 수 있어요.
+Not a known PanVK release (SHA-256 %s…): download drivers only from the developer's own Releases page (FristOneRR or faux123).	알려진 PanVK 릴리스가 아니에요(SHA-256 %s…). 드라이버는 개발자 본인의 Releases 페이지(FristOneRR 또는 faux123)에서만 받으세요.
+No driver packages exist for PowerVR GPUs yet: the phone's own driver is used.	PowerVR GPU용 드라이버 패키지는 아직 없어요. 휴대폰 자체 드라이버를 사용해요.
+Mesa RADV for Xclipse (experimental) or a newer Samsung driver package may help: choose its .zip as the graphics driver. If it does not work, the app goes back to the phone's own driver by itself.	Mesa RADV for Xclipse(실험적) 또는 최신 삼성 드라이버 패키지가 도움이 될 수 있어요. 해당 .zip을 그래픽 드라이버로 선택하세요. 작동하지 않으면 앱이 알아서 휴대폰 자체 드라이버로 돌아가요.
+For Mali: Mesa PanVK packages. They draw the game where Arm's own driver shows a white or black screen; on most phones they are slower.	Mali용: Mesa PanVK 패키지. Arm 자체 드라이버에서 화면이 하얗거나 검게 나오는 경우에도 게임을 그려 줘요. 대부분의 휴대폰에서는 더 느려요.
+Driver %s not installed: %s. The phone's own driver stays.	드라이버 %s이(가) 설치되지 않았어요: %s. 휴대폰 자체 드라이버를 계속 사용해요.
+Driver %s installed: it is used from the next start. If the game does not start with it, the app goes back to the phone's own driver by itself.	드라이버 %s을(를) 설치했어요. 다음 실행부터 사용돼요. 이 드라이버로 게임이 시작되지 않으면 앱이 알아서 휴대폰 자체 드라이버로 돌아가요.
+Driver %s installed, but not used: %s. The phone's own driver stays.	드라이버 %s을(를) 설치했지만 사용하지 않아요: %s. 휴대폰 자체 드라이버를 계속 사용해요.
+A driver package did not work on this phone and was switched off, so the phone's own driver is used:	드라이버 패키지가 이 휴대폰에서 작동하지 않아 꺼졌고, 휴대폰 자체 드라이버를 사용해요:
+%s is not built for this phone's processor (64-bit ARM)	%s은(는) 이 휴대폰의 프로세서(64비트 ARM)용으로 빌드되지 않았어요
 Preparing your mods' code for this phone...	모드의 코드를 이 폰에 맞게 준비하는 중...
 Could not prepare a mod's code (%s); that mod's code stays off.	모드의 코드를 준비하지 못했어요 (%s). 그 모드의 코드는 꺼진 채로 둡니다.
 This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	이 모드는 자체 코드를 추가합니다. 이런 모드(예: Pokémon Compass)는 새 게임이 필요할 수 있습니다. 모드 없이 만든 세이브는 모드가 켜져 있는 동안 불러오지 못할 수 있습니다. 세이브는 바뀌지 않습니다. 모드를 끄면 다시 그 세이브로 플레이할 수 있습니다.

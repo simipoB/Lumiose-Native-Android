@@ -48,12 +48,27 @@ static long vsend(int fd, const void *b, size_t n, uint32_t ip, uint16_t port) {
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static void ev(void) { void *e = g_ev; if (e) hle_signal_bound_system_event(e); }   // (none between Finalize and the next AttachStateChangeEvent: h_ldn_Fini; never bound here,
                                                                                      //   only by AttachStateChangeEvent: the game may have destroyed it already)
+void ldn_signal_event(void) { ev(); }   // (hle_zald.c)
+// ZA Recomp's local-wireless protocol (hle_zald.c): the Wi-Fi / VPN transport since 12-17 (the phones, and ZA Recomp PCs for Z-A, play together; two copies of the app on
+//   one phone too). Chosen at Initialize when not in an online room (and not solo); DM_LDN_PROTO=old: the earlier protocol below (PKLDN1)
+static int g_zald;
+int zald_wanted(void); int zald_init(void); void zald_fini(void); int zald_state(void); int zald_reason(void); int zald_in_session(void);
+Result zald_open_ap(void); Result zald_close_ap(void); Result zald_create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc); Result zald_destroy(void);
+Result zald_adv(const void *d, uint64_t n); Result zald_policy(int p); Result zald_reject(uint32_t ip); Result zald_open_sta(void); Result zald_close_sta(void);
+Result zald_scan(uint8_t *out, int *count, int max, const uint8_t *filter); Result zald_connect(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int ver);
+Result zald_disconnect(void); Result zald_netinfo(uint8_t *o); Result zald_ip(uint32_t *a, uint32_t *m); Result zald_secparam(uint8_t *o); Result zald_netcfg(uint8_t *o);
 int dm_cheats_enabled(void);   // cheats.c
 static int mods_on(void) { const char *m = getenv("DM_MODS_ACTIVE"); return (m && atoi(m) > 0) || dm_cheats_enabled() > 0; }   // (cheats count as mods)
-static int family(uint64_t a, uint64_t b) {   // the same game, or Sword with Shield (their local play is one)
-    uint64_t sw = 0x0100ABF008968000ull, sh = 0x01008DB008C2C000ull;
-    return a == b || ((a == sw || a == sh) && (b == sw || b == sh));
+// The games whose local play is one, as on a Switch: a Switch 2 edition (program ID 04...) counts as its Switch program (01...), and the two versions of a generation
+//   pair up (Sword with Shield, Scarlet with Violet). The game itself then checks its own version and passphrase
+static uint64_t family_id(uint64_t p) {
+    if (p >> 56 == 0x04) p = (p & 0x00ffffffffffffffull) | 0x0100000000000000ull;   // Switch 2 edition
+    static const uint64_t pair[][2] = { { 0x0100ABF008968000ull, 0x01008DB008C2C000ull },    // Sword, Shield
+                                        { 0x0100A3D008C5C000ull, 0x01008F6008C5E000ull } };  // Scarlet, Violet
+    for (unsigned i = 0; i < sizeof pair / sizeof pair[0]; i++) if (p == pair[i][1]) return pair[i][0];
+    return p;
 }
+static int family(uint64_t a, uint64_t b) { return family_id(a) == family_id(b); }
 static uint64_t my_program(void) { uint64_t dm_program_id(void); return dm_program_id(); }
 
 // the phone's Wi-Fi address (the first IPv4 that is up and not loopback on a Wi-Fi interface: wlan*, then the phone's own hotspot swlan* / ap* / softap*, then a wired
@@ -211,31 +226,33 @@ static void teardown_locked(void) {
 static void start_thread(void *(*fn)(void *)) { pthread_t t; if (!pthread_create(&t, NULL, fn, NULL)) pthread_detach(t); }
 
 // ---------- the API ----------
-HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi (off while mods are on)", Result, h_ldn_Init, void) {
-    pthread_mutex_lock(&g_mu); Result r = RES_OK;
+HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi or a VPN (mods and cheats may stay on)", Result, h_ldn_Init, void) {
+    pthread_mutex_lock(&g_mu); Result r = RES_OK; g_zald = 0;
+    if (mods_on()) { static int said; if (!said++) LOG("[ldn] mods or cheats are on: local play stays on (the player's choice; play with the same mods as the others, or none)"); }
     const char *on = getenv("DM_LDN"), *room = getenv("DM_RELAY_ROOM");
     if (!(on && !strcmp(on, "1")) && !(room && *room)) { LOG("[ldn] local play is off (menu: Online, Local play; DM_LDN=1 turns it on)"); r = RES_FAIL; }
-    else if (mods_on()) { LOG("[RED] [ldn] local play is off while mods or cheats are on: switch them off in the menu, Mods / Cheats (play with others only on the unmodified game)"); r = RES_FAIL; }
     else if ((g_relay = getenv("DM_RELAY_ROOM") && *getenv("DM_RELAY_ROOM")) && !relay_start()) { LOG("[RED] [ldn] the online room could not be joined (see [relay] above): local play is off"); r = RES_FAIL; }
     else if (g_relay) { g_ip = relay_vip(); g_mask = 0xFFFF0000u; relay_on_left(peer_left); for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
         struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over the online room, this phone %s", inet_ntoa(a)); }
+    else if (zald_wanted()) { g_zald = 1; if (zald_init()) { g_zald = 0; r = RES_FAIL; } }   // (hle_zald.c: ZA Recomp's protocol)
     else if (!wifi_addr(&g_ip, &g_mask)) { { static int said; if (!said++) LOG("[ldn] no Wi-Fi address: local play needs the phone on a Wi-Fi network (mobile data is not used for it)"); } r = RES_FAIL; }
     else { static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ g_ip ^ (unsigned)getpid());
            for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0; struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over Wi-Fi, this phone %s", inet_ntoa(a)); }
     pthread_mutex_unlock(&g_mu); return r;
 }
-int dm_ldn_in_session(void) { int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (cheats.c: no cheats while playing with others)
+int dm_ldn_in_session(void) { if (g_zald) return zald_in_session(); int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (whether a session is open; cheats keep running since 12-17)
 HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) {   // the state event goes with the session (as the service: after Finalize nothing signals it); the game attaches one again after its next Initialize. Signalling the
     //   old one there (Initialize's state change) bound a new kernel event over memory the game had destroyed or reused: Sword / Shield aborted in TryWaitSystemEvent (12-17)
-    g_ev = NULL; pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_NONE; pthread_mutex_unlock(&g_mu); }
-HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless state", int, h_ldn_State, void) { return g_state; }
+    //   g_ev is cleared FIRST: zald_fini's own state change (-> none) signalled it before, and Shield still aborted after a second Initialize (12-17 again)
+    g_ev = NULL; if (g_zald) { zald_fini(); g_zald = 0; return; } pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_NONE; pthread_mutex_unlock(&g_mu); g_ev = NULL; }
+HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless state", int, h_ldn_State, void) { if (g_zald) return zald_state(); return g_state; }
 HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local wireless state event: fires on every change", void, h_ldn_Attach, void *e) { hle_bind_system_event(e, 0); g_ev = e; }
-HLE_FORCE("_ZN2nn3ldn19GetDisconnectReasonEv", "local wireless: why the last network ended", int, h_ldn_DiscReason, void) { return g_reason; }
+HLE_FORCE("_ZN2nn3ldn19GetDisconnectReasonEv", "local wireless: why the last network ended", int, h_ldn_DiscReason, void) { if (g_zald) return zald_reason(); return g_reason; }
 
-HLE_FORCE("_ZN2nn3ldn15OpenAccessPointEv", "local wireless: host mode", Result, h_ldn_OpenAp, void) { if (g_state != ST_INIT) return RES_FAIL; g_state = ST_AP; ev(); return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn16CloseAccessPointEv", "local wireless: host mode left", Result, h_ldn_CloseAp, void) {
+HLE_FORCE("_ZN2nn3ldn15OpenAccessPointEv", "local wireless: host mode", Result, h_ldn_OpenAp, void) { if (g_zald) return zald_open_ap(); if (g_state != ST_INIT) return RES_FAIL; g_state = ST_AP; ev(); return RES_OK; }
+HLE_FORCE("_ZN2nn3ldn16CloseAccessPointEv", "local wireless: host mode left", Result, h_ldn_CloseAp, void) { if (g_zald) return zald_close_ap();
     pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_INIT; ev(); pthread_mutex_unlock(&g_mu); return RES_OK; }
-static Result create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc) {
+static Result create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc) { if (g_zald) return zald_create(nc, sc, uc);
     pthread_mutex_lock(&g_mu);
     if (g_state != ST_AP) { pthread_mutex_unlock(&g_mu); return RES_FAIL; }
     memset(g_ni, 0, NI_SIZE); memcpy(g_ni, nc, 0x10);                                            // IntentId
@@ -268,21 +285,21 @@ HLE_FORCE("_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfi
           const uint8_t *nc, const uint8_t *sc, const uint8_t *uc) { return create(nc, sc, uc); }
 HLE_FORCE("_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE", "local wireless: host a network over Wi-Fi",
           Result, h_ldn_CreateP, const uint8_t *nc, const uint8_t *sc, const void *sp, const uint8_t *uc, int n, const void *e) { (void)sp; (void)n; (void)e; return create(nc, sc, uc); }
-HLE_FORCE("_ZN2nn3ldn14DestroyNetworkEv", "local wireless: the hosted network ends", Result, h_ldn_Destroy, void) {
+HLE_FORCE("_ZN2nn3ldn14DestroyNetworkEv", "local wireless: the hosted network ends", Result, h_ldn_Destroy, void) { if (g_zald) return zald_destroy();
     pthread_mutex_lock(&g_mu); if (g_state != ST_AP_CREATED) { pthread_mutex_unlock(&g_mu); return RES_FAIL; }
     teardown_locked(); g_state = ST_AP; g_reason = 3; ev(); pthread_mutex_unlock(&g_mu); return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn16SetAdvertiseDataEPKvm", "local wireless: the host's advertise data, sent with its announcements", Result, h_ldn_Adv, const void *d, uint64_t n) {
+HLE_FORCE("_ZN2nn3ldn16SetAdvertiseDataEPKvm", "local wireless: the host's advertise data, sent with its announcements", Result, h_ldn_Adv, const void *d, uint64_t n) { if (g_zald) return zald_adv(d, n);
     if (n > 0x180) return RES_FAIL; pthread_mutex_lock(&g_mu); uint16_t s = (uint16_t)n; memcpy(g_ni + LDN + 0x21a, &s, 2); memset(g_ni + LDN + 0x21c, 0, 0x180); if (n) memcpy(g_ni + LDN + 0x21c, d, n);
     if (g_state == ST_AP_CREATED) members_update_locked(); pthread_mutex_unlock(&g_mu); return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", "local wireless: who may join", Result, h_ldn_Policy, int p) { g_ni[LDN + 0x12] = (uint8_t)p; return RES_OK; }
+HLE_FORCE("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", "local wireless: who may join", Result, h_ldn_Policy, int p) { if (g_zald) return zald_policy(p); g_ni[LDN + 0x12] = (uint8_t)p; return RES_OK; }
 HLE_FORCE("_ZN2nn3ldn20AddAcceptFilterEntryENS0_10MacAddressE", "local wireless: accept filter (all accepted)", Result, h_ldn_Filter, uint64_t mac) { (void)mac; return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", "local wireless: a member sent away", Result, h_ldn_Reject, uint32_t ip) {
+HLE_FORCE("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", "local wireless: a member sent away", Result, h_ldn_Reject, uint32_t ip) { if (g_zald) return zald_reject(ip);
     pthread_mutex_lock(&g_mu);
     for (int k = 1; k < MAXN; k++) if (g_member[k] >= 0 && rd32(g_ni + NODES + k * NODE) == ip) { close(g_member[k]); g_member[k] = -1; memset(g_ni + NODES + k * NODE, 0, NODE); members_update_locked(); }
     pthread_mutex_unlock(&g_mu); return RES_OK; }
 
-HLE_FORCE("_ZN2nn3ldn11OpenStationEv", "local wireless: join mode", Result, h_ldn_OpenSta, void) { if (g_state != ST_INIT) return RES_FAIL; g_state = ST_STATION; ev(); return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn12CloseStationEv", "local wireless: join mode left", Result, h_ldn_CloseSta, void) {
+HLE_FORCE("_ZN2nn3ldn11OpenStationEv", "local wireless: join mode", Result, h_ldn_OpenSta, void) { if (g_zald) return zald_open_sta(); if (g_state != ST_INIT) return RES_FAIL; g_state = ST_STATION; ev(); return RES_OK; }
+HLE_FORCE("_ZN2nn3ldn12CloseStationEv", "local wireless: join mode left", Result, h_ldn_CloseSta, void) { if (g_zald) return zald_close_sta();
     pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_INIT; ev(); pthread_mutex_unlock(&g_mu); return RES_OK; }
 // ScanFilter 0x60: NetworkId 0x20, NetworkType +0x20, Bssid +0x24, Ssid +0x2a, Flag +0x5c (1 LocalCommunicationId, 2 SessionId, 4 NetworkType, 8 Bssid, 16 Ssid, 32 SceneId, 64 IntentId, 128 NetworkId)
 static int passes(const uint8_t *ni, const uint8_t *f) {
@@ -293,8 +310,8 @@ static int passes(const uint8_t *ni, const uint8_t *f) {
     if ((fl & 16) && memcmp(ni + 0x26, f + 0x2a, 0x22)) return 0;
     return 1;
 }
-static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) {
-    if (count) *count = 0; if (g_state != ST_STATION && g_state != ST_AP) return RES_FAIL;
+static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) { if (g_zald) return zald_scan(out, count, max, filter);
+    if (count) *count = 0; if (g_state != ST_STATION && g_state != ST_AP && g_state != ST_AP_CREATED) return RES_FAIL;   // (a host may scan too)
     int s = socket(AF_INET, SOCK_DGRAM, 0), one = 1; if (s < 0) return RES_FAIL;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT_BEACON), .sin_addr.s_addr = htonl(INADDR_ANY) };
@@ -316,7 +333,7 @@ static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) {
 }
 HLE_FORCE("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", "local wireless scan over Wi-Fi (1 s)", Result, h_ldn_Scan, uint8_t *out, int *n, int max, const uint8_t *f, int ch) { (void)ch; return scan(out, n, max, f); }
 HLE_FORCE("_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", "local wireless scan over Wi-Fi (1 s)", Result, h_ldn_ScanP, uint8_t *out, int *n, int max, const uint8_t *f, int ch) { (void)ch; return scan(out, n, max, f); }
-static Result join(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int ver) {
+static Result join(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int ver) { if (g_zald) return zald_connect(ni, sc, uc, ver);
     pthread_mutex_lock(&g_mu);
     if (g_state != ST_STATION) { pthread_mutex_unlock(&g_mu); return RES_FAIL; }
     uint32_t hip = rd32(ni + NODES); struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT_JOIN), .sin_addr.s_addr = htonl(hip) };
@@ -351,16 +368,19 @@ HLE_FORCE("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_1
           const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int v, int o) { (void)o; return join(ni, sc, uc, v); }
 HLE_FORCE("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE", "local wireless: join (private: unsupported)",
           Result, h_ldn_ConnectP, const void *a, const void *b, const void *c, const void *d, int v, int o) { (void)a; (void)b; (void)c; (void)d; (void)v; (void)o; return RES_FAIL; }
-HLE_FORCE("_ZN2nn3ldn10DisconnectEv", "local wireless: leave the network", Result, h_ldn_Disc, void) {
+HLE_FORCE("_ZN2nn3ldn10DisconnectEv", "local wireless: leave the network", Result, h_ldn_Disc, void) { if (g_zald) return zald_disconnect();
     pthread_mutex_lock(&g_mu); if (g_state != ST_CONNECTED) { pthread_mutex_unlock(&g_mu); return RES_FAIL; }
     teardown_locked(); g_state = ST_STATION; g_reason = 1; ev(); pthread_mutex_unlock(&g_mu); return RES_OK; }
 
-HLE_FORCE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", "local wireless: the network as it is now", Result, h_ldn_NetInfo, uint8_t *o) {
+HLE_FORCE("_ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE", "local wireless: the network as it is now", Result, h_ldn_NetInfo, uint8_t *o) { if (g_zald) return zald_netinfo(o);
     pthread_mutex_lock(&g_mu); int ok = g_state == ST_AP_CREATED || g_state == ST_CONNECTED; if (ok) memcpy(o, g_ni, NI_SIZE); pthread_mutex_unlock(&g_mu); return ok ? RES_OK : RES_FAIL; }
-HLE_FORCE("_ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE", "local wireless: this phone's Wi-Fi address", Result, h_ldn_Ip, uint32_t *a, uint32_t *m) {
+HLE_FORCE("_ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE", "local wireless: this phone's Wi-Fi address", Result, h_ldn_Ip, uint32_t *a, uint32_t *m) { if (g_zald) return zald_ip(a, m);
     if (g_state == ST_NONE) return RES_FAIL; if (a) *a = g_ip; if (m) *m = g_mask; return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", "local wireless: the network's security parameter", Result, h_ldn_SecPrm, uint8_t *o) {
+HLE_FORCE("_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", "local wireless: the network's security parameter", Result, h_ldn_SecPrm, uint8_t *o) { if (g_zald) return zald_secparam(o);
     if (g_state != ST_AP_CREATED && g_state != ST_CONNECTED) return RES_FAIL; memcpy(o, g_ni + LDN, 16); memcpy(o + 16, g_ni + 0x10, 16); return RES_OK; }
-HLE_FORCE("_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", "local wireless: the network's config", Result, h_ldn_NetCfg, uint8_t *o) {
+HLE_FORCE("_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", "local wireless: the network's config", Result, h_ldn_NetCfg, uint8_t *o) { if (g_zald) return zald_netcfg(o);
     if (g_state != ST_AP_CREATED && g_state != ST_CONNECTED) return RES_FAIL;
     memset(o, 0, 0x20); memcpy(o, g_ni, 0x10); memcpy(o + 0x10, g_ni + 0x48, 2); o[0x12] = g_ni[LDN + 0x16]; memcpy(o + 0x14, g_ni + NODES + 0x2e, 2); return RES_OK; }
+
+// For nifm's local mode (hle_offline.c): local play is enabled (the menu's Local play or an online room)
+int dm_ldn_wanted(void) { const char *on = getenv("DM_LDN"), *room = getenv("DM_RELAY_ROOM"); return (on && !strcmp(on, "1")) || (room && *room); }

@@ -1,0 +1,17 @@
+# The online play relay (worker.js) on Cloudflare Workers, free plan. Deploy: README.md in this folder (npx wrangler deploy)
+name = "nx-online"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+
+# A room is one Durable Object, the lobby another; SQLite-backed, the only kind the free plan has
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room", "Lobby"]

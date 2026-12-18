@@ -1,5 +1,5 @@
 // The player's settings: env.txt in the game folder, KEY=VALUE lines the native side reads at start (android_main.c env_file); the in-game menu (GameMenu.java) changes them,
-// and the device profile picks the defaults for this phone (android_main.c profile_of, kept the same here).
+// and the device profile picks the defaults for this phone (android_main.c / chip_profile.h profile_of, kept the same here).
 package com.nxnative;
 
 import android.app.ActivityManager;
@@ -143,6 +143,9 @@ final class GameSettings {
         else if (m.startsWith("s5e") || m.contains("exynos")) { boolean s5e = m.startsWith("s5e"); String d = s5e ? m.substring(3) : m.replaceAll("^\\D*", ""); int v = lead(d);
             n = (s5e && v >= 9900 && v < 10000) || (!s5e && v >= 2000 && v < 3000) ? "high" : "low"; }
         else if (m.contains("tensor") || (mk.toLowerCase(java.util.Locale.ROOT).startsWith("google") && !m.isEmpty())) n = "mid";
+        // Unisoc ("Spreadtrum T760", "Spreadtrum UMS9230E": Mali-G57 MC4 / MC1, both short of 30 at Graphics Low, Arceus #79 #95): low, as android_main.c
+        //   (chip_profile.h). Before 12-17 none: the GPU tier was the CPU's guess, mid for a Unisoc at 2.4 GHz or more
+        else if (mk.toLowerCase(java.util.Locale.ROOT).startsWith("spreadtrum") || mk.toLowerCase(java.util.Locale.ROOT).startsWith("unisoc") || m.startsWith("ums")) n = "low";
         else n = "none";
         int gpu = n.equals("sd8") || n.equals("high") ? 2 : n.equals("sd8old") || n.equals("sd7") || n.equals("mid") ? 1 : n.equals("none") ? -1 : 0;
         long khz = maxCpuKhz(); int cpu = khz >= 3_000_000 ? 2 : khz >= 2_400_000 ? 1 : khz > 0 ? 0 : -1;

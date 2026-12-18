@@ -53,7 +53,6 @@ Drag a control to move it, pinch to resize, double-tap to hide. Hold − for 2 s
 Drag a control to move it. To resize one, touch it, then pinch with two fingers anywhere. Double-tap to hide. Hold − for 2 s to save (hold + and − together to reset).	ドラッグで移動。サイズを変えるには、ボタンに触れてから画面のどこでも2本指でピンチ。ダブルタップで非表示。−を2秒長押しで保存（+と−を同時に長押しでリセット）。
 Button size	ボタンのサイズ
 Edit notes	メモを編集
-Enter both the server and the room code.	サーバーとルームコードの両方を入力してください。
 Export save data	セーブデータを書き出す
 Exported %d save file(s).	セーブファイルを%d個書き出しました。
 Exporting save data...	セーブデータを書き出し中...
@@ -120,7 +119,6 @@ Performance	パフォーマンス
 Performance overlay	パフォーマンス表示
 Picture	画面
 Play	プレイ
-Play the game's local link battles, trades and raids with friends anywhere: everyone enters the same room server and room code. Host your own server (dm/server in the project: Railway or any PC). Mods must be off.	ローカル通信の対戦・交換・レイドバトルをどこにいる友だちとでも：全員が同じルームサーバーとルームコードを入力します。サーバーは自分で用意（プロジェクトのdm/server：RailwayまたはPC）。Modはオフにしてください。
 Please wait for the current setup or file copy to finish.	現在のセットアップまたはコピーが終わるまでお待ちください。
 Preparing...	準備中...
 Press a key…	ボタンを押してください…
@@ -190,12 +188,10 @@ hot	高温
 never fade	フェードしない
 none chosen (.nsp / .xci: base game, update %s, DLC)	未選択（.nsp / .xci：本体、更新データ%s、DLC）
 off	オフ
-off (local play on this Wi-Fi)	オフ（このWi-Fiでローカル通信）
 pack the shaders	シェーダーをまとめる
 read the captured shaders	保存されたシェーダーを読み込み
 rewrite the code	コードを書き換え
 room code	ルームコード
-server (address:port)	サーバー（アドレス:ポート）
 shares files with %d other mod(s)	他の%d個のModとファイルが重複
 translate %s shaders	シェーダー%s個を変換
 translate the shaders	シェーダーを変換
@@ -207,7 +203,6 @@ warm	やや高温
 %s is not a key file: choose prod.keys (and title.keys).	%s は鍵ファイルではありません。prod.keys (と title.keys) を選んでください。
 (kept in the app's private storage)	(アプリ専用の保存領域に保管)
 Background	バックグラウンド
-Change the driver (only if the game does not start)	ドライバーを変更 (ゲームが起動しない場合のみ)
 Choose	選択
 Choose game files	ゲームファイルを選択
 Choose keys	鍵を選択
@@ -666,7 +661,6 @@ Keep unused depth in tile memory	未使用の深度をタイルメモリに保�
 Last time, the game stopped (%s). A debug report collects the logs and Android's crash record into one file for a GitHub issue. No game files or saves are included.	前回、ゲームが停止しました（%s）。デバッグレポートは、ログとAndroidのクラッシュ記録を1つのファイルにまとめ、GitHubのissue用にします。ゲームファイルやセーブは含まれません。
 Later	あとで
 Local play (Online) must be on Solo or On for Invite Others to open.	「ほかの人を誘う」を開くには、ローカル通信（オンライン）をソロかオンにしてください。
-Local play is off while a cheat is on.	チートがオンの間、ローカル通信はオフです。
 Local play: Solo	ローカル通信：ソロ
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip), and a GitHub issue with them filled in. No game files or saves.	ログ、Androidのクラッシュ記録、この端末のGPUとドライバー情報を、Downloadの1つのファイル（debug-report.zipで終わるZIP）にまとめ、入力済みのGitHub issueも作ります。ゲームファイルやセーブは含まれません。
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip). No game files or saves.	ログ、Androidのクラッシュ記録、この端末のGPUとドライバー情報を、Downloadの1つのファイル（debug-report.zipで終わるZIP）にまとめます。ゲームファイルやセーブは含まれません。
@@ -834,6 +828,98 @@ A elsewhere	ほかはA
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	ほかはA：ほかのメニューをタップするとAを押します（1.1.14と同じ）
 Every menu	すべてのメニュー
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	すべてのメニュー：どのメニューでも指の下の項目を選びます（違う項目を選ぶことがあります）
+Play with friends over a VPN	VPNでフレンドと遊ぶ
+Local play with friends anywhere, without a server: install a VPN app such as Tailscale on both phones, sign in to the same network, and enter your friend's address here (as the VPN app shows it, like 100.101.102.103). Local play must be on. Separate more than one address with commas.	サーバーなしで、どこにいるフレンドともローカル通信で遊べます：両方のスマホにTailscaleなどのVPNアプリを入れて同じネットワークにログインし、ここにフレンドのアドレス（VPNアプリに表示されるもの、例：100.101.102.103）を入力します。ローカル通信をオンにしておく必要があります。複数のアドレスはカンマで区切ります。
+No friend's address (Wi-Fi only)	フレンドのアドレスなし（Wi-Fiのみ）
+Friends: %s	フレンド：%s
+friend's address (100.x.y.z)	フレンドのアドレス（100.x.y.z）
+Enter the address as numbers, like 100.101.102.103.	アドレスは数字で入力してください（例：100.101.102.103）。
+Plays with ZA Recomp on PC too (Pokémon Legends: Z-A 2.0.2): on the same Wi-Fi, Link Play > Nearby Players finds each other. Over a VPN, enter the PC's VPN address below; nothing needs setting on the PC.	PCのZA Recompとも遊べます（Pokémon LEGENDS Z-A 2.0.2）：同じWi-Fiなら「通信プレイ」→「近くの人」で見つかります。VPNの場合は下にPCのVPNアドレスを入力してください。PC側の設定は不要です。
+Steady picture	画面の安定化
+Off: every frame as the game draws it	オフ：ゲームが描いたままのフレーム
+On: spots that flicker every frame are held steady	オン：毎フレームちらつく部分を安定させます
+For spots that flicker every frame (a shadow, a light or a texture that comes and goes): they are shown steady, and the log notes where they were, for bug reports. A little more work for the GPU.	毎フレームちらつく部分（影、光、出たり消えたりするテクスチャ）を安定して表示し、その場所をログに記録します（不具合報告用）。GPUの負荷が少し増えます。
+Online play	オンラインプレイ
+Link battles, trades and raids with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too.	ルームサーバーを通して、どこにいるプレイヤーともローカル通信の対戦・交換・レイドができます。無料です：Cloudflareに数分で自分のサーバーを立てられます（プロジェクトのdm/serverフォルダに手順があります）。フレンドのサーバーを使ってもかまいません。モバイルデータでも使えます。
+No room server	ルームサーバーなし
+Server: %s	サーバー：%s
+server address (like name.workers.dev)	サーバーのアドレス（name.workers.dev など）
+Local play is on now: online play runs through it.	ローカル通信をオンにしました：オンラインプレイはローカル通信を使います。
+Your name in rooms	ルームでの名前
+your name	名前
+Online play starts with the next start of the game: restart it (the card at the top), then come back here to find or make a room.	オンラインプレイは次回の起動から使えます。ゲームを再起動して（上のカード）、ここに戻ってルームを探すか作ってください。
+Local play is off (above): turn it on and restart the game, or the game won't see the room.	ローカル通信がオフです（上）：オンにしてゲームを再起動してください。オフのままではゲームからルームが見えません。
+Room "%s" · code %s	ルーム「%s」・コード %s
+%d players	%d人
+Connecting to the server…	サーバーに接続しています…
+Connection lost: connecting again…	接続が切れました：再接続しています…
+Can't reach the server: trying again…	サーバーに接続できません：再試行しています…
+Wrong password.	パスワードが違います。
+The room is full.	ルームが満員です。
+That room is for another game.	そのルームは別のゲーム用です。
+That room doesn't exist any more.	そのルームはもうありません。
+The server turned the room down.	サーバーがルームへの参加を断りました。
+Not in a room	ルームに入っていません
+%s (you)	%s（あなた）
+%s: connection lost, waiting for them	%s：接続が切れました、待っています
+%s: another game version (%s)	%s：ゲームのバージョンが違います（%s）
+Now use the game's own local link options (link trades, link battles, raids): the others in the room are the players nearby.	あとはゲーム内のローカル通信（通信交換・通信対戦・レイド）を使ってください。ルームの他のプレイヤーが近くのプレイヤーになります。
+Copy code	コードをコピー
+Room code %s copied.	ルームコード %s をコピーしました。
+Try again	もう一度
+Open rooms	公開中のルーム
+password (for rooms with 🔒)	パスワード（🔒のルーム用）
+%d of %d players · version %s	%d / %d人・バージョン %s
+This room has a password: enter it above Join.	このルームにはパスワードがあります：「参加」の上に入力してください。
+Find rooms	ルームを探す
+Refresh	更新
+Looking for rooms…	ルームを探しています…
+No open rooms for this game right now. Make one below, or join a friend's with its code.	今このゲームの公開ルームはありません。下で作るか、フレンドのルームにコードで参加してください。
+Can't reach the server (%s).	サーバーに接続できません（%s）。
+Make a room	ルームを作る
+room name	ルーム名
+%s's room	%sのルーム
+password (optional)	パスワード（任意）
+Listed	公開
+Code only	コードのみ
+Listed: everyone playing this game sees it under Open rooms.	公開：このゲームをプレイしている全員が「公開中のルーム」で見られます。
+Code only: only players you give the code to can join.	コードのみ：コードを教えたプレイヤーだけが参加できます。
+Make the room	ルームを作る
+Making the room…	ルームを作っています…
+Room made. Its code is %s: give it to your friends.	ルームを作りました。コードは %s です：フレンドに伝えてください。
+Join with a code	コードで参加
+password (if it has one)	パスワード（ある場合）
+Enter the room's code, like K7QX2M.	ルームのコードを入力してください（例：K7QX2M）。
+This is the older online room. Online play above replaces it: leave it, then use a room server.	これは以前のオンラインルームです。上のオンラインプレイがこれに代わります：退出してから、ルームサーバーを使ってください。
+this driver needs a newer Android (API level %s)	このドライバーにはより新しい Android（API レベル %s）が必要です
+this driver is for %s GPUs, and this phone has a %s GPU	このドライバーは %s GPU 用で、この端末の GPU は %s です
+the driver check found no GPU with it	ドライバーチェックでこのドライバーから GPU が見つかりませんでした
+it closed the driver check while starting the GPU	GPU の起動中にドライバーチェックを終了させました
+Verified: %s (SHA-256 matches the release).	確認済み: %s（SHA-256 がリリースと一致）。
+Switched off because it did not work: %s	動作しなかったためオフにしました: %s
+Recommended	おすすめ
+Optional	任意
+Not for this GPU	この GPU 用ではありません
+For Xclipse (Exynos 2200 and newer): Mesa RADV for Xclipse (experimental), or a newer Samsung driver package taken from newer phone firmware.	Xclipse（Exynos 2200 以降）向け: Mesa RADV for Xclipse（試験的）、または新しいファームウェアから取り出した新しい Samsung ドライバーパッケージ。
+For Adreno 6xx, 7xx and 8xx: Mesa Turnip packages (often faster, and they fix some drawing problems). A newer Qualcomm driver package also works.	Adreno 6xx・7xx・8xx 向け: Mesa Turnip パッケージ（多くの場合より速く、一部の描画の問題も直ります）。新しい Qualcomm ドライバーパッケージも使えます。
+Could not read %s: %s	%s を読み込めませんでした: %s
+Change the driver (optional: for speed, or if the game does not start)	ドライバーを変更（任意: 速さのため、またはゲームが起動しないとき）
+%s is not a library	%s はライブラリではありません
+%s is not a driver package (no meta.json naming its library)	%s はドライバーパッケージではありません（ライブラリを示す meta.json がありません）
+%s is not a Vulkan driver	%s は Vulkan ドライバーではありません
+The phone's own driver is the default and the safest choice. A driver package is optional: some make the game faster or fix drawing problems on some phones. If one fails, the game goes back to the phone's own driver by itself.	端末標準のドライバーが既定で、いちばん安全な選択です。ドライバーパッケージは任意で、端末によってはゲームが速くなったり描画の問題が直ったりします。うまく動かない場合、ゲームは自動で端末標準のドライバーに戻ります。
+The graphics driver package %s did not work on this phone, so the phone's own driver is used again. The Graphics driver settings say why.	グラフィックドライバーパッケージ %s はこの端末で動作しなかったため、端末標準のドライバーに戻しました。理由はグラフィックドライバーの設定に表示されます。
+The chosen graphics driver did not pass the check on this phone, so the phone's own driver is used. The menu's Graphics driver page says why.	選んだグラフィックドライバーはこの端末でチェックに通らなかったため、端末標準のドライバーを使います。理由はメニューのグラフィックドライバーのページに表示されます。
+Start the game once so the app knows this phone's GPU and can tell which packages fit it.	一度ゲームを起動すると、アプリがこの端末の GPU を把握し、合うパッケージを判断できます。
+Not a known PanVK release (SHA-256 %s…): download drivers only from the developer's own Releases page (FristOneRR or faux123).	既知の PanVK リリースではありません（SHA-256 %s…）。ドライバーは開発者本人の Releases ページ（FristOneRR または faux123）からだけ入手してください。
+No driver packages exist for PowerVR GPUs yet: the phone's own driver is used.	PowerVR GPU 用のドライバーパッケージはまだありません。端末標準のドライバーを使います。
+Mesa RADV for Xclipse (experimental) or a newer Samsung driver package may help: choose its .zip as the graphics driver. If it does not work, the app goes back to the phone's own driver by itself.	Mesa RADV for Xclipse（試験的）または新しい Samsung ドライバーパッケージで改善するかもしれません。その .zip をグラフィックドライバーとして選んでください。動作しない場合、アプリは自動で端末標準のドライバーに戻ります。
+For Mali: Mesa PanVK packages. They draw the game where Arm's own driver shows a white or black screen; on most phones they are slower.	Mali 向け: Mesa PanVK パッケージ。Arm 純正ドライバーで画面が白や黒になる場合でもゲームを描画できます。多くの端末では遅くなります。
+Driver %s not installed: %s. The phone's own driver stays.	ドライバー %s はインストールされませんでした: %s。端末標準のドライバーのままです。
+Driver %s installed: it is used from the next start. If the game does not start with it, the app goes back to the phone's own driver by itself.	ドライバー %s をインストールしました。次回起動から使われます。これでゲームが起動しない場合、アプリは自動で端末標準のドライバーに戻ります。
+Driver %s installed, but not used: %s. The phone's own driver stays.	ドライバー %s はインストールしましたが使われません: %s。端末標準のドライバーのままです。
+A driver package did not work on this phone and was switched off, so the phone's own driver is used:	ドライバーパッケージがこの端末で動作しなかったためオフにし、端末標準のドライバーを使っています:
+%s is not built for this phone's processor (64-bit ARM)	%s はこの端末のプロセッサー（64 ビット ARM）向けにビルドされていません
 Preparing your mods' code for this phone...	Modのコードをこのスマホ用に準備しています...
 Could not prepare a mod's code (%s); that mod's code stays off.	Modのコードを準備できませんでした（%s）。そのModのコードはオフのままです。
 This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	このModは独自のコードを追加します。このようなMod（例：Pokémon Compass）は新しいゲームが必要な場合があります。Modなしで作ったセーブは、Modがオンの間は読み込めないことがあります。セーブは変更されません。Modをオフにすれば、またそのセーブで遊べます。

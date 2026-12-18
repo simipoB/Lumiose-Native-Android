@@ -53,7 +53,6 @@ Drag a control to move it, pinch to resize, double-tap to hide. Hold − for 2 s
 Drag a control to move it. To resize one, touch it, then pinch with two fingers anywhere. Double-tap to hide. Hold − for 2 s to save (hold + and − together to reset).	Faites glisser une commande pour la déplacer. Pour la redimensionner, touchez-la, puis pincez avec deux doigts n'importe où. Touchez deux fois pour la masquer. Maintenez − 2 s pour enregistrer (maintenez + et − ensemble pour réinitialiser).
 Button size	Taille des boutons
 Edit notes	Modifier les notes
-Enter both the server and the room code.	Saisissez le serveur et le code du salon.
 Export save data	Exporter la sauvegarde
 Exported %d save file(s).	%d fichier(s) de sauvegarde exporté(s).
 Exporting save data...	Export de la sauvegarde...
@@ -120,7 +119,6 @@ Performance	Performances
 Performance overlay	Affichage des performances
 Picture	Image
 Play	Jouer
-Play the game's local link battles, trades and raids with friends anywhere: everyone enters the same room server and room code. Host your own server (dm/server in the project: Railway or any PC). Mods must be off.	Jouez aux combats, échanges et raids en communication locale avec des amis où qu'ils soient : tout le monde saisit le même serveur et le même code de salon. Hébergez votre propre serveur (dm/server dans le projet : Railway ou n'importe quel PC). Les mods doivent être désactivés.
 Please wait for the current setup or file copy to finish.	Attendez la fin de l'installation ou de la copie en cours.
 Preparing...	Préparation...
 Press a key…	Appuyez sur un bouton…
@@ -190,12 +188,10 @@ hot	chaud
 never fade	ne jamais estomper
 none chosen (.nsp / .xci: base game, update %s, DLC)	rien de choisi (.nsp / .xci : jeu de base, mise à jour %s, DLC)
 off	désactivé
-off (local play on this Wi-Fi)	désactivé (jeu local sur ce Wi-Fi)
 pack the shaders	empaqueter les shaders
 read the captured shaders	lire les shaders capturés
 rewrite the code	réécrire le code
 room code	code du salon
-server (address:port)	serveur (adresse:port)
 shares files with %d other mod(s)	partage des fichiers avec %d autre(s) mod(s)
 translate %s shaders	traduire %s shaders
 translate the shaders	traduire les shaders
@@ -207,7 +203,6 @@ warm	tiède
 %s is not a key file: choose prod.keys (and title.keys).	%s n'est pas un fichier de clés : choisissez prod.keys (et title.keys).
 (kept in the app's private storage)	(conservé dans le stockage privé de l'app)
 Background	Arrière-plan
-Change the driver (only if the game does not start)	Changer de pilote (seulement si le jeu ne démarre pas)
 Choose	Choisir
 Choose game files	Choisir les fichiers du jeu
 Choose keys	Choisir les clés
@@ -666,7 +661,6 @@ Keep unused depth in tile memory	Garder la profondeur inutilisée en mémoire de
 Last time, the game stopped (%s). A debug report collects the logs and Android's crash record into one file for a GitHub issue. No game files or saves are included.	La dernière fois, le jeu s'est arrêté (%s). Un rapport de débogage rassemble les journaux et le registre de plantages d'Android dans un seul fichier pour une issue GitHub. Aucun fichier de jeu ni sauvegarde n'est inclus.
 Later	Plus tard
 Local play (Online) must be on Solo or On for Invite Others to open.	Le jeu local (En ligne) doit être sur Solo ou Activé pour qu'Inviter d'autres joueurs s'ouvre.
-Local play is off while a cheat is on.	Le jeu local est désactivé tant qu'un cheat est activé.
 Local play: Solo	Jeu local : Solo
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip), and a GitHub issue with them filled in. No game files or saves.	Les journaux, les registres de plantages d'Android et les détails du GPU et du pilote de ce téléphone dans un fichier dans Download (un ZIP finissant par debug-report.zip), et une issue GitHub déjà remplie. Aucun fichier de jeu ni sauvegarde.
 Logs, Android's crash records and this phone's GPU and driver details in one file in Download (a ZIP ending in debug-report.zip). No game files or saves.	Les journaux, les registres de plantages d'Android et les détails du GPU et du pilote de ce téléphone dans un fichier dans Download (un ZIP finissant par debug-report.zip). Aucun fichier de jeu ni sauvegarde.
@@ -834,6 +828,98 @@ A elsewhere	A ailleurs
 A elsewhere: a tap on any other menu presses A (as in 1.1.14)	A ailleurs : un toucher sur tout autre menu appuie sur A (comme en 1.1.14)
 Every menu	Tous les menus
 Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)	Tous les menus : un toucher choisit ce qui est sous le doigt dans n'importe quel menu (peut choisir la mauvaise option)
+Play with friends over a VPN	Jouer avec des amis via un VPN
+Local play with friends anywhere, without a server: install a VPN app such as Tailscale on both phones, sign in to the same network, and enter your friend's address here (as the VPN app shows it, like 100.101.102.103). Local play must be on. Separate more than one address with commas.	Jeu local avec des amis où qu'ils soient, sans serveur : installez une app VPN comme Tailscale sur les deux téléphones, connectez-vous au même réseau et saisissez ici l'adresse de votre ami (telle que l'app VPN l'affiche, par exemple 100.101.102.103). Le jeu local doit être activé. Séparez plusieurs adresses par des virgules.
+No friend's address (Wi-Fi only)	Aucune adresse d'ami (Wi-Fi seulement)
+Friends: %s	Amis : %s
+friend's address (100.x.y.z)	adresse de l'ami (100.x.y.z)
+Enter the address as numbers, like 100.101.102.103.	Saisissez l'adresse en chiffres, comme 100.101.102.103.
+Plays with ZA Recomp on PC too (Pokémon Legends: Z-A 2.0.2): on the same Wi-Fi, Link Play > Nearby Players finds each other. Over a VPN, enter the PC's VPN address below; nothing needs setting on the PC.	Joue aussi avec ZA Recomp sur PC (Pokémon Legends: Z-A 2.0.2) : sur le même Wi-Fi, Jeu en connexion > Joueurs à proximité vous trouve. Avec un VPN, saisissez ci-dessous l'adresse VPN du PC ; rien à régler sur le PC.
+Steady picture	Image stable
+Off: every frame as the game draws it	Non : chaque image telle que le jeu la dessine
+On: spots that flicker every frame are held steady	Oui : les zones qui clignotent à chaque image restent stables
+For spots that flicker every frame (a shadow, a light or a texture that comes and goes): they are shown steady, and the log notes where they were, for bug reports. A little more work for the GPU.	Pour les zones qui clignotent à chaque image (une ombre, une lumière ou une texture qui apparaît et disparaît) : elles s'affichent stables, et le journal note où elles étaient, pour les rapports de bug. Un peu plus de travail pour le GPU.
+Online play	Jeu en ligne
+Link battles, trades and raids with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too.	Combats, échanges et raids en connexion locale avec des joueurs du monde entier, via un serveur de salons. C'est gratuit : hébergez le vôtre sur Cloudflare en quelques minutes (le dossier dm/server du projet explique comment) ou utilisez celui d'un ami. Fonctionne aussi en données mobiles.
+No room server	Aucun serveur de salons
+Server: %s	Serveur : %s
+server address (like name.workers.dev)	adresse du serveur (comme nom.workers.dev)
+Local play is on now: online play runs through it.	Le jeu local est activé : le jeu en ligne passe par lui.
+Your name in rooms	Votre nom dans les salons
+your name	votre nom
+Online play starts with the next start of the game: restart it (the card at the top), then come back here to find or make a room.	Le jeu en ligne démarre au prochain lancement du jeu : redémarrez-le (la carte en haut), puis revenez ici pour trouver ou créer un salon.
+Local play is off (above): turn it on and restart the game, or the game won't see the room.	Le jeu local est désactivé (plus haut) : activez-le et redémarrez le jeu, sinon le jeu ne verra pas le salon.
+Room "%s" · code %s	Salon « %s » · code %s
+%d players	%d joueurs
+Connecting to the server…	Connexion au serveur…
+Connection lost: connecting again…	Connexion perdue : reconnexion…
+Can't reach the server: trying again…	Serveur injoignable : nouvel essai…
+Wrong password.	Mot de passe incorrect.
+The room is full.	Le salon est plein.
+That room is for another game.	Ce salon est pour un autre jeu.
+That room doesn't exist any more.	Ce salon n'existe plus.
+The server turned the room down.	Le serveur a refusé le salon.
+Not in a room	Dans aucun salon
+%s (you)	%s (vous)
+%s: connection lost, waiting for them	%s : connexion perdue, en attente
+%s: another game version (%s)	%s : une autre version du jeu (%s)
+Now use the game's own local link options (link trades, link battles, raids): the others in the room are the players nearby.	Utilisez maintenant les options de connexion locale du jeu (échanges, combats, raids) : les autres membres du salon sont les joueurs à proximité.
+Copy code	Copier le code
+Room code %s copied.	Code du salon %s copié.
+Try again	Réessayer
+Open rooms	Salons ouverts
+password (for rooms with 🔒)	mot de passe (pour les salons avec 🔒)
+%d of %d players · version %s	%d joueurs sur %d · version %s
+This room has a password: enter it above Join.	Ce salon a un mot de passe : saisissez-le au-dessus de Rejoindre.
+Find rooms	Chercher des salons
+Refresh	Actualiser
+Looking for rooms…	Recherche de salons…
+No open rooms for this game right now. Make one below, or join a friend's with its code.	Aucun salon ouvert pour ce jeu pour l'instant. Créez-en un plus bas, ou rejoignez celui d'un ami avec son code.
+Can't reach the server (%s).	Serveur injoignable (%s).
+Make a room	Créer un salon
+room name	nom du salon
+%s's room	Salon de %s
+password (optional)	mot de passe (facultatif)
+Listed	Visible
+Code only	Code seulement
+Listed: everyone playing this game sees it under Open rooms.	Visible : tous ceux qui jouent à ce jeu le voient dans Salons ouverts.
+Code only: only players you give the code to can join.	Code seulement : seuls les joueurs à qui vous donnez le code peuvent rejoindre.
+Make the room	Créer le salon
+Making the room…	Création du salon…
+Room made. Its code is %s: give it to your friends.	Salon créé. Son code est %s : donnez-le à vos amis.
+Join with a code	Rejoindre avec un code
+password (if it has one)	mot de passe (s'il y en a un)
+Enter the room's code, like K7QX2M.	Saisissez le code du salon, comme K7QX2M.
+This is the older online room. Online play above replaces it: leave it, then use a room server.	C'est l'ancien salon en ligne. Le jeu en ligne ci-dessus le remplace : quittez-le, puis utilisez un serveur de salons.
+this driver needs a newer Android (API level %s)	ce pilote demande un Android plus récent (niveau d'API %s)
+this driver is for %s GPUs, and this phone has a %s GPU	ce pilote est fait pour les GPU %s, et ce téléphone a un GPU %s
+the driver check found no GPU with it	la vérification du pilote n'a trouvé aucun GPU avec lui
+it closed the driver check while starting the GPU	il a fermé la vérification du pilote au démarrage du GPU
+Verified: %s (SHA-256 matches the release).	Vérifié : %s (le SHA-256 correspond à la version publiée).
+Switched off because it did not work: %s	Désactivé car il n'a pas fonctionné : %s
+Recommended	Recommandé
+Optional	Facultatif
+Not for this GPU	Pas pour ce GPU
+For Xclipse (Exynos 2200 and newer): Mesa RADV for Xclipse (experimental), or a newer Samsung driver package taken from newer phone firmware.	Pour Xclipse (Exynos 2200 et plus récents) : Mesa RADV pour Xclipse (expérimental), ou un paquet de pilote Samsung plus récent tiré d'un firmware plus récent.
+For Adreno 6xx, 7xx and 8xx: Mesa Turnip packages (often faster, and they fix some drawing problems). A newer Qualcomm driver package also works.	Pour Adreno 6xx, 7xx et 8xx : les paquets Mesa Turnip (souvent plus rapides, et ils corrigent certains problèmes d'affichage). Un paquet de pilote Qualcomm plus récent fonctionne aussi.
+Could not read %s: %s	Impossible de lire %s : %s
+Change the driver (optional: for speed, or if the game does not start)	Changer de pilote (facultatif : pour la vitesse, ou si le jeu ne démarre pas)
+%s is not a library	%s n'est pas une bibliothèque
+%s is not a driver package (no meta.json naming its library)	%s n'est pas un paquet de pilote (aucun meta.json ne nomme sa bibliothèque)
+%s is not a Vulkan driver	%s n'est pas un pilote Vulkan
+The phone's own driver is the default and the safest choice. A driver package is optional: some make the game faster or fix drawing problems on some phones. If one fails, the game goes back to the phone's own driver by itself.	Le pilote du téléphone est celui par défaut et le choix le plus sûr. Un paquet de pilote est facultatif : certains rendent le jeu plus rapide ou corrigent des problèmes d'affichage sur certains téléphones. Si l'un échoue, le jeu revient tout seul au pilote du téléphone.
+The graphics driver package %s did not work on this phone, so the phone's own driver is used again. The Graphics driver settings say why.	Le paquet de pilote graphique %s n'a pas fonctionné sur ce téléphone : le pilote du téléphone est de nouveau utilisé. Les réglages Pilote graphique disent pourquoi.
+The chosen graphics driver did not pass the check on this phone, so the phone's own driver is used. The menu's Graphics driver page says why.	Le pilote graphique choisi n'a pas passé la vérification sur ce téléphone : le pilote du téléphone est utilisé. La page Pilote graphique du menu dit pourquoi.
+Start the game once so the app knows this phone's GPU and can tell which packages fit it.	Lancez le jeu une fois pour que l'appli connaisse le GPU de ce téléphone et puisse dire quels paquets lui conviennent.
+Not a known PanVK release (SHA-256 %s…): download drivers only from the developer's own Releases page (FristOneRR or faux123).	Ce n'est pas une version connue de PanVK (SHA-256 %s…) : ne téléchargez des pilotes que depuis la page Releases du développeur lui-même (FristOneRR ou faux123).
+No driver packages exist for PowerVR GPUs yet: the phone's own driver is used.	Il n'existe pas encore de paquet de pilote pour les GPU PowerVR : le pilote du téléphone est utilisé.
+Mesa RADV for Xclipse (experimental) or a newer Samsung driver package may help: choose its .zip as the graphics driver. If it does not work, the app goes back to the phone's own driver by itself.	Mesa RADV pour Xclipse (expérimental) ou un paquet de pilote Samsung plus récent peut aider : choisissez son .zip comme pilote graphique. S'il ne fonctionne pas, l'appli revient toute seule au pilote du téléphone.
+For Mali: Mesa PanVK packages. They draw the game where Arm's own driver shows a white or black screen; on most phones they are slower.	Pour Mali : les paquets Mesa PanVK. Ils affichent le jeu là où le pilote d'Arm donne un écran blanc ou noir ; sur la plupart des téléphones, ils sont plus lents.
+Driver %s not installed: %s. The phone's own driver stays.	Pilote %s non installé : %s. Le pilote du téléphone reste en place.
+Driver %s installed: it is used from the next start. If the game does not start with it, the app goes back to the phone's own driver by itself.	Pilote %s installé : il est utilisé au prochain lancement. Si le jeu ne démarre pas avec lui, l'appli revient toute seule au pilote du téléphone.
+Driver %s installed, but not used: %s. The phone's own driver stays.	Pilote %s installé, mais non utilisé : %s. Le pilote du téléphone reste en place.
+A driver package did not work on this phone and was switched off, so the phone's own driver is used:	Un paquet de pilote n'a pas fonctionné sur ce téléphone et a été désactivé ; le pilote du téléphone est utilisé :
+%s is not built for this phone's processor (64-bit ARM)	%s n'est pas compilé pour le processeur de ce téléphone (ARM 64 bits)
 Preparing your mods' code for this phone...	Préparation du code de vos mods pour ce téléphone...
 Could not prepare a mod's code (%s); that mod's code stays off.	Impossible de préparer le code d'un mod (%s) ; le code de ce mod reste désactivé.
 This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	Ce mod ajoute son propre code. Les mods de ce type (Pokémon Compass, par exemple) peuvent demander une nouvelle partie : une sauvegarde faite sans le mod peut ne pas se charger tant qu'il est activé. Ta sauvegarde n'est pas modifiée : désactive le mod pour y rejouer.

@@ -25,6 +25,7 @@ public final class GameActivity extends NativeActivity implements InputManager.I
 
     @Override protected void onCreate(Bundle b) {
         autoSettings();   // before super.onCreate: NativeActivity starts the engine there
+        online();
         // local play (hle_ldn.c) finds other phones by Wi-Fi broadcasts, which many phones drop without a multicast lock
         try { android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
               if (wm != null) { android.net.wifi.WifiManager.MulticastLock ml = wm.createMulticastLock("local play"); ml.setReferenceCounted(false); ml.acquire(); } } catch (Exception e) { }
@@ -447,6 +448,7 @@ public final class GameActivity extends NativeActivity implements InputManager.I
     // (held until the game ends, not only while on screen: the game keeps playing in the background by default (android_main.c bg_play), and without the
     //   service Android counts it a cached app and kills it for its CPU use: S25+ 12-10, "EXCESSIVE CPU USAGE" a few minutes after another app came up)
     @Override protected void onDestroy() { if (recCb != null) { android.media.AudioManager am = getSystemService(android.media.AudioManager.class); if (am != null) am.unregisterAudioRecordingCallback(recCb); recCb = null; } callH.removeCallbacks(audioOthersR);
+        if (isFinishing()) OnlineBridge.quit();   // (the game closed: out of the room at once)
         GameHold.hold(this, "game", false); liveOn = false; alive = false; if (im != null) im.unregisterInputDeviceListener(this); super.onDestroy(); }
     @Override public void onInputDeviceAdded(int id) { check(); }
     @Override public void onInputDeviceRemoved(int id) { check(); }
@@ -493,6 +495,19 @@ public final class GameActivity extends NativeActivity implements InputManager.I
                 String why = "reason " + e.getReason() + ", status " + e.getStatus() + ", importance " + e.getImportance() + ", " + (e.getPss() >> 10) + " MB" + (e.getDescription() != null ? ", " + e.getDescription() : "");
                 android.system.Os.setenv("DM_LAST_EXIT", why.replace('\n', ' '), true); }
         } catch (Exception e) { }
+    }
+    // Online play (OnlineBridge.java, ☰ → Online): with a room server set, the bridge's loopback address joins the friends' addresses that local play announces to
+    //   (DM_LDN_PEERS, hle_zald.c peer_targets). Set here, before the engine reads env.txt (it keeps a value already set), so the player's own VPN friends are kept
+    //   in it. The older online room (DM_RELAY_ROOM, hle_relay.c) would take local play over instead: off while this one is set. The room of last time is joined again
+    private void online() {
+        String srv = GameSettings.get(this, "DM_ONLINE_SERVER"); if (srv.isEmpty()) return;
+        OnlineBridge.log = s -> android.util.Log.i("online", s);   // (logcat: the debug report carries it)
+        int port = OnlineBridge.get().start(); if (port <= 0) return;
+        String pe = GameSettings.get(this, "DM_LDN_PEERS");
+        try { android.system.Os.setenv("DM_LDN_PEERS", (pe.isEmpty() ? "" : pe + ",") + "127.0.0.1:" + port, true); android.system.Os.setenv("DM_RELAY_ROOM", "", true); }
+        catch (Exception e) { return; }
+        String room = GameSettings.get(this, "DM_ONLINE_ROOM");
+        if (!room.isEmpty() && OnlineBridge.get().state() == OnlineBridge.State.OFF) GameMenu.onlineJoin(this, room, GameMenu.onlinePass(this));
     }
     private void check() {
         boolean pad = false; android.os.Vibrator pv = null;

@@ -83,12 +83,16 @@ public final class SetupActivity extends Activity {
     // What the engine noted about the last run (android_main.c boot_guard, notice.txt: kind TAB text): mods switched off after a crash (told, the game still starts);
     // a crash starting the graphics on the phone's own driver (a dialog offering a driver package for this GPU; returns true: the game is not started straight away)
     private boolean notices() {
+        DriverPackages.reconcile(this);   // (a driver package the engine dropped, drv_fallback.h: every game back on the phone's own driver before anything starts)
         File f = new File(gameDir(), "notice.txt"); if (!f.exists()) return false;
         List<String[]> ns = new ArrayList<>();
         try (BufferedReader r = new BufferedReader(new FileReader(f))) { String l; while ((l = r.readLine()) != null) { String[] k = l.split("\t", 2); if (k.length == 2) ns.add(k); } } catch (IOException e) { }
         f.delete(); boolean block = false;
         for (String[] n : ns) {
-            if (n[0].equals("mods") || n[0].equals("cheats") || n[0].equals("driver_pkg") || n[0].equals("renderer")) Toast.makeText(this, n[1], Toast.LENGTH_LONG).show();   // (driver_pkg: the chosen driver package did not load, nvn_vk.c pkg_check; renderer: nr_fallback.h)
+            if (n[0].equals("mods") || n[0].equals("cheats") || n[0].equals("renderer")) Toast.makeText(this, n[1], Toast.LENGTH_LONG).show();   // (renderer: nr_fallback.h)
+            // driver_pkg: the chosen driver package did not work (android_main.c dm_driver_note: it did not load, the phone's own driver answered in its place, or it
+            //   closed two starts in a row): every game is already back on the phone's own driver (reconcile above); the menu's driver page says why
+            else if (n[0].equals("driver_pkg")) Toast.makeText(this, T.t(this, "The graphics driver package %s did not work on this phone, so the phone's own driver is used again. The Graphics driver settings say why.", n[1]), Toast.LENGTH_LONG).show();
             else if (n[0].equals("driver")) { block = true; final String gpu = n[1];
                 new android.app.AlertDialog.Builder(this).setTitle(T.t(this, "The game closed while starting its graphics"))
                     .setMessage(T.t(this, "Last time, %s closed while starting its graphics on this phone's own driver (%s). ", gameName(), gpu) + driverAdvice(this, gpu))
@@ -103,6 +107,7 @@ public final class SetupActivity extends Activity {
         String g = gpu.toLowerCase(java.util.Locale.ROOT);
         if (g.contains("adreno")) return T.t(c, "A recent Mesa Turnip package for Adreno usually fixes this: choose its .zip as the graphics driver.");
         if (DriverPackages.panvkBifrost(g)) return T.t(c, "FristOneRR's PanVK driver supports this Mali: download its .zip from the developer's GitHub Releases and choose it as the graphics driver.");
+        if (g.contains("xclipse")) return T.t(c, "Mesa RADV for Xclipse (experimental) or a newer Samsung driver package may help: choose its .zip as the graphics driver. If it does not work, the app goes back to the phone's own driver by itself.");
         return T.t(c, "No replacement driver supports this GPU yet. Please report it with the log in Documents, in the app's Logs folder (the -log-previous.txt file), so the app can be fixed for it.");
     }
     // a game set up (its folder has the ready file and the shader pack): the dual launcher's list
@@ -289,15 +294,15 @@ public final class SetupActivity extends Activity {
         restoreBtn = pill(r6, T.t(this, "Restore the previous save"), 0xFF2A2E37, 0xFFF2F3F5, v -> restoreSave());
         shortcut = pill(saveBox, T.t(this, "Add %s to the home screen", gameName()), 0xFF2A2E37, 0xFFF2F3F5, v -> pinShortcut());
         ((LinearLayout.LayoutParams) shortcut.getLayoutParams()).topMargin = px(8);
-        // the Vulkan driver: the phone's own, or an Adreno driver package (a zip with meta.json and the library, e.g. Mesa Turnip) opened through libadrenotools;
-        // most players never need it, so it stays folded away unless a driver package is in use
+        // the Vulkan driver: the phone's own (the default), or a driver package (a zip with meta.json and the library: Mesa Turnip, PanVK, RADV, a vendor's newer build;
+        // DriverPackages) opened through libadrenotools; optional, for speed or a drawing problem, so it stays folded away unless a driver package is in use
         LinearLayout cd = card(more, null, T.t(this, "Graphics driver"), acc);
         driverText = text(cd, "", 14, 0xFFF2F3F5, false);
         LinearLayout drv = new LinearLayout(this); drv.setOrientation(LinearLayout.VERTICAL);
         LinearLayout r5 = hrow(drv); pill(r5, T.t(this, "Choose"), 0xFF2A2E37, 0xFFF2F3F5, v -> pick(PICK_DRIVER, false));
         pill(r5, T.t(this, "Use the phone's own driver"), 0xFF2A2E37, 0xFFF2F3F5, v -> { DriverPackages.useSystem(this); refresh(); });
         boolean custom = !envGet("DM_VK_DRIVER").isEmpty(); drv.setVisibility(custom ? android.view.View.VISIBLE : android.view.View.GONE);
-        TextView open = text(cd, T.t(this, "Change the driver (only if the game does not start)"), 13, acc, true); open.setPadding(0, px(8), 0, px(4));
+        TextView open = text(cd, T.t(this, "Change the driver (optional: for speed, or if the game does not start)"), 13, acc, true); open.setPadding(0, px(8), 0, px(4));
         open.setVisibility(custom ? android.view.View.GONE : android.view.View.VISIBLE);
         open.setOnClickListener(v -> { drv.setVisibility(android.view.View.VISIBLE); open.setVisibility(android.view.View.GONE); });
         cd.addView(drv); ((LinearLayout.LayoutParams) r5.getLayoutParams()).topMargin = px(8);
@@ -482,7 +487,9 @@ public final class SetupActivity extends Activity {
         }).start();
     }
     private void refresh() {
-        if (driverText != null) { String d = envGet("DM_VK_DRIVER"); driverText.setText(d.isEmpty() ? T.t(this, "the phone's own Vulkan driver") : new File(d).getParentFile().getName() + " (" + new File(d).getName() + ")");
+        if (driverText != null) { String d = envGet("DM_VK_DRIVER"), fail = DriverPackages.failed(this);   // (fail: a package the app switched off, and why)
+                                  driverText.setText((d.isEmpty() ? T.t(this, "the phone's own Vulkan driver") : new File(d).getParentFile().getName() + " (" + new File(d).getName() + ")")
+                                                     + (fail.isEmpty() ? "" : "\n" + T.t(this, "Switched off because it did not work: %s", fail)));
                                   if (maliBox != null) maliBox.setVisibility(MaliDriver.isPanvk(d) ? android.view.View.VISIBLE : android.view.View.GONE); }
         if (!running) { List<String> n = new ArrayList<>(); for (String g : games) n.add("✓ " + new File(g).getName());
             if (hiresFile != null) n.add("✓ " + T.t(this, "Switch 2 Edition textures: %s", new File(hiresFile).getName()));

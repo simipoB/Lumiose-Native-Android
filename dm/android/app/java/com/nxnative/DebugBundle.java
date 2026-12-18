@@ -132,6 +132,8 @@ final class DebugBundle {
         JSONObject gpu = new JSONObject();
         gpu.put("name", first(new File(dir, "gpu.txt")));
         { String nl = second(new File(dir, "gpu.txt")); if (!nl.isEmpty()) gpu.put("packageNotLoaded", nl); }   // (android_main.c dm_driver_note: the chosen driver package did not load)
+        // the package's own name and version (meta.json), the GPU family the app sees, and a package the app switched off with why (DriverPackages)
+        gpu.put("family", DriverPackages.family(c)); gpu.put("driverName", GameSettings.get(c, DriverPackages.NAME)); gpu.put("driverSwitchedOff", DriverPackages.failed(c));
         String drv = DriverPackages.current(c);
         gpu.put("driver", drv.isEmpty() ? "system" : DriverPackages.label(drv));
         if (!drv.isEmpty()) { gpu.put("driverPath", drv); gpu.put("driverSha256", sha256(new File(drv))); gpu.put("driverSha256Setting", GameSettings.get(c, "DM_VK_DRIVER_SHA256"));

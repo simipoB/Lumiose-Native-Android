@@ -64,7 +64,18 @@ final class DriverCheck {
         android.widget.Toast.makeText(a, T.t(a, "Checking the graphics driver (once, a few seconds)…"), android.widget.Toast.LENGTH_LONG).show();
         Handler main = new Handler(Looper.getMainLooper()); Context app = a.getApplicationContext();
         new Thread(() -> {
-            try { check(app); } catch (Throwable t) { append(new File(dir(app), "driver-check.log"), "error " + t + "\n"); }
+            try {
+                // a driver package that failed the check (no GPU with it, or it closed the check before the GPU came up): every game back on the phone's own driver,
+                //   why kept for the menu (DriverPackages.dropped), and the phone's own driver checked in its place before the game starts. The phone's own driver is
+                //   never dropped: there is nothing under it
+                String pkg = DriverPackages.current(app), bad = check(app);
+                if (bad != null && !pkg.isEmpty() && pkg.equals(DriverPackages.current(app))) {
+                    append(new File(dir(app), "driver-check.log"), "package dropped: " + bad + "\n");
+                    DriverPackages.dropped(app, pkg, bad);
+                    main.post(() -> android.widget.Toast.makeText(a, T.t(a, "The chosen graphics driver did not pass the check on this phone, so the phone's own driver is used. The menu's Graphics driver page says why."), android.widget.Toast.LENGTH_LONG).show());
+                    check(app);
+                }
+            } catch (Throwable t) { append(new File(dir(app), "driver-check.log"), "error " + t + "\n"); }
             finally { main.post(() -> { Runnable g = release(); if (g != null) g.run(); }); }
         }, "driver-check-wait").start();
     }
@@ -73,7 +84,11 @@ final class DriverCheck {
     // (main thread, the check over) what runs now; the next thenRun may check again
     static Runnable release() { Runnable g = s_go; s_go = null; RUNNING.set(false); return g; }
 
-    private static void check(Context c) throws InterruptedException {
+    // the check; returns why a driver package failed it (in the player's language), else null: it found no GPU ("nodevice": the package is for another GPU, or its
+    //   library would not open), or every attempt's process ended after the probe began and before the GPU came up (the driver closed it while starting). Not a
+    //   package's failure: a check that could not start, or one that crashed in a test (those are left out and their settings applied, as before)
+    private static String check(Context c) throws InterruptedException {
+        boolean pkg = !DriverPackages.current(c).isEmpty(), nodev = false, upCrash = false;
         File d = dir(c), journal = new File(d, "driver-check.log"), report = new File(d, "driver-check.txt"), run = new File(d, "driver-check.run");
         String key = key(c);
         List<String> skip = new ArrayList<>(); Map<String, String> fixes = new LinkedHashMap<>(); List<String> crashed = new ArrayList<>();
@@ -83,7 +98,7 @@ final class DriverCheck {
         else { journal.delete(); report.delete(); }
         if (starts >= MAX_STARTS) {
             append(report, "[GAVE UP] the check did not finish at " + starts + " starts (the app closed during it): what it found is kept, and it is not run again for this driver\n");
-            finish(d, key, fixes, crashed, false, journal, run); return; }
+            finish(d, key, fixes, crashed, false, journal, run); return null; }
         write(run, key + "\n" + (starts + 1) + "\n");   // (deleted when this check ends; still there when the app closed during it, or the service could not start)
         long t0 = System.currentTimeMillis(); boolean done = false;
         for (int attempt = 0; attempt < ATTEMPTS && !done && System.currentTimeMillis() - t0 < TOTAL_TIMEOUT_MS; attempt++) {
@@ -91,14 +106,16 @@ final class DriverCheck {
             long mark = journal.length();
             Intent it = new Intent(c, DriverCheckService.class).putExtra("journal", journal.getPath()).putExtra("report", report.getPath())
                 .putExtra("env", GameSettings.envFile(c).getPath()).putExtra("skip", String.join(",", skip));
-            try { c.startService(it); } catch (Exception e) { append(journal, "error start " + e + "\n"); return; }
-            String proc = c.getPackageName() + ":drvcheck"; boolean seen = false; long last = System.currentTimeMillis(), lastLen = -1; String result = null;
+            try { c.startService(it); } catch (Exception e) { append(journal, "error start " + e + "\n"); return null; }
+            String proc = c.getPackageName() + ":drvcheck"; boolean seen = false, began = false, up = false; long last = System.currentTimeMillis(), lastLen = -1; String result = null;
             while (true) {
                 Thread.sleep(150);
                 String[] tail = since(journal, mark);
                 String end = null, open = null, openFix = null;
                 for (String l : tail) {
-                    if (l.startsWith("done") || l.startsWith("nodevice") || l.startsWith("error")) end = l;
+                    if (l.startsWith("done") || l.startsWith("nodevice") || l.startsWith("error")) { end = l; if (l.startsWith("nodevice")) nodev = true; }
+                    else if (l.startsWith("probe ")) began = true;
+                    else if (l.startsWith("gpu ")) up = true;
                     else if (l.startsWith("begin ")) { String[] w = l.split(" "); open = w[1]; openFix = w.length > 2 ? w[2] : null; }
                     else if (l.startsWith("result ") && open != null && l.split(" ")[1].equals(open)) { open = null; openFix = null; }
                     else if (l.startsWith("fix ")) { String[] w = l.split(" "); if (w.length > 2) { int eq = w[2].indexOf('='); if (eq > 0) fixes.put(w[2].substring(0, eq), w[2].substring(eq + 1)); } }
@@ -110,6 +127,7 @@ final class DriverCheck {
                 boolean hung = pid > 0 && System.currentTimeMillis() - last > TEST_TIMEOUT_MS;
                 if (gone || hung) {
                     if (hung) android.os.Process.killProcess(pid);
+                    upCrash = gone && began && !up;   // (the process ended while the driver was being opened: no test ran yet)
                     result = open;
                     boolean applied = open != null && openFix != null && !hung && openFix.indexOf('=') > 0;
                     if (open != null) { skip.add(open); crashed.add(open + (hung ? " (hung: no setting)" : ""));
@@ -124,6 +142,9 @@ final class DriverCheck {
             if (!done && result == null) break;   // (the process ended outside any test: another attempt would do the same)
         }
         finish(d, key, fixes, crashed, done, journal, run);
+        if (pkg && nodev) return T.t(c, "the driver check found no GPU with it");
+        if (pkg && upCrash && !done) return T.t(c, "it closed the driver check while starting the GPU");
+        return null;
     }
     // the check's end: its settings into driver-check.env, the key written (this driver is checked), driver-check.run gone
     private static void finish(File d, String key, Map<String, String> fixes, List<String> crashed, boolean done, File journal, File run) {
