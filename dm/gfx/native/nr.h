@@ -227,6 +227,7 @@ typedef struct nr_img {
 void nr_tex_pool_gone(const void *base, uint64_t size);   // nr_tex.c: the game's pool at base went (nr_pool_del, the GPU idle): its plain textures' images freed
 void nr_img_undrop(nr_img *x);               // DM_NR_TEX_LOD: a dropped texture made whole (its top level back), before a copy or clear touches it
 float nr_res_scale(void);                     // DM_NR_RES_SCALE: 1 (off) or 0.25 .. 0.99 (auto: the current one)
+float nr_res_floor(void);                     // the automatic scale's floor: DM_NR_RES_MIN, 70 % on Mali (DM_NR_RES_MALI_MIN)
 int nr_res_on(void);
 #define NR_LAYER_SPEC 0x4c59u                 // the gl_Layer variant's SpecId (nr_shader.c; the pipeline key's pad_[1] = layer + 1)
 struct nr_shader;

@@ -1140,6 +1140,18 @@ double nr_gpu_last_ms(void);
 //   down, and warmed into its clock caps over a long session. 1.0 = the whole budget
 static _Atomic float g_res_heat = 1.0f;
 void nr_res_heat(float f) { if (f > 0.5f && f <= 1.0f) atomic_store(&g_res_heat, f); }
+// The automatic scale's floor: DM_NR_RES_MIN, raised to 70 % on Mali (Arm's vendor ID: Arm's own driver and PanVK alike). Lumiose Native on a Mali-G610 MC6
+//   (Infinix GT 20 Pro, panvk v1.1.9, 12-17) lost the GPU in battle twice, 20 and 110 frames after auto stepped from 70 to 60 %, after a whole battle at 70 %.
+//   DM_NR_RES_MALI_MIN in env.txt sets the Mali floor (0.25 .. 1). Also android_main.c nr_auto_floor (the guard's "lightest scale"); before the device: DM_NR_RES_MIN
+float nr_res_floor(void) {
+    if (g_res_cur < 0) res_init();
+    static float mali_min = -1;
+    if (mali_min < 0) { if (!N.dev) return g_res_min;
+        const char *e = getenv("DM_NR_RES_MALI_MIN"); float v = e && *e ? (float)atof(e) : 0.7f; if (!(v >= 0.25f)) v = 0.25f; if (v > 1) v = 1;
+        mali_min = N.props.vendorID == 0x13B5 ? v : 0;
+        if (mali_min > g_res_min + 0.001f) NLOG("resolution scale: automatic stops at %d %% on Mali, not %d %% (the GPU was lost under 70 %% on a G610; DM_NR_RES_MALI_MIN)", (int)(mali_min * 100 + 0.5f), (int)(g_res_min * 100 + 0.5f)); }
+    return g_res_min > mali_min ? g_res_min : mali_min;
+}
 void nr_res_frame(void) {
     g_res_frames++; grave_tick();
     if (g_nr_sub || !N.dev) return;
@@ -1163,7 +1175,8 @@ void nr_res_frame(void) {
     int k = 0; while (k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) && RES_STEPS[k] > g_res_cur + 0.001f) k++;
     float down = k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) ? RES_STEPS[k + 1] : g_res_cur, up = k > 0 ? RES_STEPS[k - 1] : 1.0f;
     if (avg > 0.9 * budget && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, budget); g_shadow_half = 1; up_ok = 0; cool = 1; return; }
-    if (avg > 0.9 * budget && down >= g_res_min - 0.001f && down < g_res_cur) { NLOG("resolution scale: GPU %.1f ms of %.1f: lower", avg, budget); res_request(down); up_ok = 0; cool = 1; return; }
+    float lo = nr_res_floor();
+    if (avg > 0.9 * budget && down >= lo - 0.001f && down < g_res_cur) { NLOG("resolution scale: GPU %.1f ms of %.1f: lower", avg, budget); res_request(down); up_ok = 0; cool = 1; return; }
     double r = (double)up * up / ((double)g_res_cur * g_res_cur);   // (the pixels a step up adds; the GPU's time grows less than that, so this errs on staying)
     if (hs > 0 && up > hs + 0.001f) up = g_res_cur;   // (not above the settings' scale)
     if (avg < 0.6 * budget && avg * r < 0.8 * budget && up > g_res_cur) { if (++up_ok >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: higher", avg, budget); res_request(up); up_ok = 0; cool = 2; } }

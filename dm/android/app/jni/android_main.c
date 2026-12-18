@@ -935,11 +935,11 @@ static int nr_auto_res(void) {   // (g_res_auto_now: the slider moved while play
         if (nat && g_res_auto_now > 0) fprintf(stderr, "fps guard: the native renderer's automatic resolution steps the 3D render scale by the GPU's time; the guard keeps heat, battery saver and the lighter settings, and takes no steps for the frame rate\n"); }
     return nat && g_res_auto_now > 0;
 }
-// 1 when automatic resolution is at its floor (nr_res_scale, DM_NR_RES_MIN): the guard's "lightest scale and still short" for the lighter settings
+// 1 when automatic resolution is at its floor (nr_res_scale, nr_res_floor: DM_NR_RES_MIN, 70 % on Mali): the guard's "lightest scale and still short" for the lighter settings
 static int nr_auto_floor(void) {
-    extern float nr_res_scale(void) __attribute__((weak));
+    extern float nr_res_scale(void) __attribute__((weak)), nr_res_floor(void) __attribute__((weak));
     if (!nr_auto_res() || !nr_res_scale) return 0;
-    const char *m = getenv("DM_NR_RES_MIN"); float lo = m ? (float)atof(m) : 0.5f; if (lo < 0.25f) lo = 0.25f;
+    const char *m = getenv("DM_NR_RES_MIN"); float lo = nr_res_floor ? nr_res_floor() : m ? (float)atof(m) : 0.5f; if (lo < 0.25f) lo = 0.25f;
     return nr_res_scale() <= lo + 0.01f;
 }
 #if DM_GAME_PROGRAM_ID == 0x01001F5010DFA000ull   // (Legends: Arceus only: its RomFS files)
