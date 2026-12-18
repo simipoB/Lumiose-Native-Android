@@ -11,10 +11,15 @@
 #include <string.h>
 #include "sgsr/nr_sgsr_spv.h"
 
+// DM_NR_SGSR: 1 SGSR 1; 2 (the default, 12-17) a bilinear blit into the twin; 0 off (the scaled image read as it is). Lumiose Native on the S25+ (12-17): under
+//   100 % the whole picture went blocky, hair, trees and edges in stair-steps, as the game's full-size passes read the scene with texelFetch, which the render-scale
+//   support only rescales (nearest). Through the twin those passes read a full-size, filtered image. SGSR stays opt-in (12-10: Shield's scene white on the S25+)
+static int g_sg_mode = -1;
 int nr_sgsr_on(void) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("DM_NR_SGSR"); on = e && atoi(e) > 0; if (on) NLOG("SGSR 1 at the resolution scale's boundary (DM_NR_SGSR=1)"); }
-    return on;
+    if (g_sg_mode < 0) { const char *e = getenv("DM_NR_SGSR"); g_sg_mode = e && *e ? atoi(e) : 2; if (g_sg_mode < 0 || g_sg_mode > 2) g_sg_mode = 2;
+        if (g_sg_mode == 1) NLOG("SGSR 1 at the resolution scale's boundary (DM_NR_SGSR=1)");
+        else if (g_sg_mode == 2) NLOG("resolution scale: scaled images read by full-size passes through a bilinear full-size copy (DM_NR_SGSR=2, the default; 1 SGSR, 0 off)"); }
+    return g_sg_mode > 0;
 }
 
 static int fmt_hdr(VkFormat f) {   // float formats: their values can pass 1 (the HDR form of the shader)
@@ -91,6 +96,18 @@ nr_img *nr_sgsr_up(VkCommandBuffer cb, nr_img *x) {
     if (!cb || !x || !x->img || !x->scaled || x->drop || x->levels != 1 || x->layers > 1 || x->is3d || x->samples > 1 || !(x->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) return NULL;
     if (nr_fmt_is_int(x->fmt) || !(x->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return NULL;
     VkFormatProperties fp; nrv.vkGetPhysicalDeviceFormatProperties(N.pd, x->fmt, &fp);
+    if (g_sg_mode == 2) {   // the bilinear copy: one blit, no pipeline
+        const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((fp.optimalTilingFeatures & need) != need || !(x->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) return NULL;
+        nr_img *t = nr_img_twin(x); if (!t || t == x || !t->img || t->fmt != x->fmt || !(t->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) { G.fails++; return NULL; }
+        sg_barrier(cb);   // (x was just drawn; t may still be read by an earlier pass)
+        VkImageBlit b = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { 0, 0, 0 }, { (int32_t)x->w, (int32_t)x->h, 1 } },
+                          { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { { 0, 0, 0 }, { (int32_t)t->w, (int32_t)t->h, 1 } } };
+        nrv.vkCmdBlitImage(cb, x->img, VK_IMAGE_LAYOUT_GENERAL, t->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+        sg_barrier(cb);   // (the draw after samples t)
+        if (G.ups++ < 8) NLOG("resolution scale: bilinear copy %ux%u (format %d) -> %ux%u for a full-size pass", x->w, x->h, x->fmt, t->w, t->h);
+        return t;
+    }
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return NULL;
     int rp = nr_rp_on(); if (!rp && !N.dynren) return NULL;
     if (!sg_base()) return NULL;
