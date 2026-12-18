@@ -2,6 +2,9 @@
 
 **Pokémon Legends: Z-A (Switch, update 2.0.2) running natively on Android.** Not emulation: the game's own ARM64 code runs on the phone, and its graphics (NVN) run on Vulkan. Built on the engine of [Galar Native](https://github.com/simipoB/Galar-Native-Android) (Sword and Shield), [Arceus Native](https://github.com/simipoB/Arceus-Native-Android) and [Paldea Native](https://github.com/simipoB/Paldea-Native-Android) (Scarlet and Violet).
 
+> [!CAUTION]
+> **This project is discontinued.** v0.10 (December 18, 2026) is the last release: there will be no more updates or fixes. The app, its releases and the code stay available as they are. Thank you for playing and for every report.
+
 > [!WARNING]
 > **Work in progress.** Legends: Z-A boots and plays on a Galaxy S25+ (Snapdragon 8 Elite, Adreno 830), and v0.6's fixes for Arm's own Mali driver were tested on a Mali-G720 phone. **Gameplay is still lightly tested**, and no other phones are known to run it. See [Known problems](#known-problems).
 
