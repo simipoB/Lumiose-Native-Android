@@ -100,15 +100,18 @@ static uint64_t sync_caller_main(void) {
     return ~0ull;
 }
 static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout);
+int nvn_lag_safe(void); void nvn_lag_site(int on), nvn_lag_finish(void);   // (below)
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     NVN_WHERE();
     const sync_t *o = (const sync_t *)s; uint64_t last = mtl_last_fence(), behind = o->fenced && o->fence <= last ? last - o->fence : 99;
+    int lag_named = 0;   // (call sites are named: only those waits may be put off)
     { static int nat = -1; static uint64_t at[8];   // DM_NVN_SYNC_LAG_AT=<main offsets, hex, comma-separated>: the lag below only for these callers (Z-A 12-09: lag on every wait darkened the scene)
       if (nat < 0) { nat = 0; const char *e = getenv("DM_NVN_SYNC_LAG_AT"); if (!e && !getenv("DM_NVN_SYNC_LAG") && za_lag_default()) e = "1814738"; while (e && *e && nat < 8) { char *x; uint64_t v = strtoull(e, &x, 16); if (x == e) break; at[nat++] = v; e = *x == ',' ? x + 1 : x; } }
-      g_lag_here = 1;
-      if (nat) { uint64_t ra = sync_caller_main();
+      g_lag_here = 1; lag_named = nat > 0;
+      if (nat && timeout) { uint64_t ra = sync_caller_main();
           g_lag_here = 0; for (int i = 0; i < nat; i++) if (at[i] == ra) g_lag_here = 1; } }
-    uint64_t t0 = now_ns(); NVNsyncWaitResult r = sync_wait_(o, timeout); uint64_t d = now_ns() - t0; g_lag_here = 1;
+    int za_site = DM_PORT_LUMIOSE && lag_named && g_lag_here && timeout && nvn_lag_safe(); if (za_site) { nvn_lag_finish(); nvn_lag_site(1); }   // (a wait still put off: no acquire came after it)
+    uint64_t t0 = now_ns(); NVNsyncWaitResult r = sync_wait_(o, timeout); uint64_t d = now_ns() - t0; g_lag_here = 1; if (za_site) nvn_lag_site(0);
     if (timeout) { atomic_fetch_add(&g_wait_sync_ns, d); atomic_fetch_add(&g_wait_sync_n, 1); atomic_fetch_add(&g_st_sync_ns, d); t_sync_ns += d;
         // DM_VK_PROF: which submission the game waits for, counted back from the newest (0: the one it just submitted), and how long that took
         static int prof = -1; if (prof < 0) prof = getenv("DM_VK_PROF") != NULL;
@@ -125,6 +128,23 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
                 (unsigned long long)cnt[0], cnt[0] ? ns[0] / 1e6 / cnt[0] : 0, (unsigned long long)cnt[1], cnt[1] ? ns[1] / 1e6 / cnt[1] : 0, (unsigned long long)cnt[2], cnt[2] ? ns[2] / 1e6 / cnt[2] : 0,
                 (unsigned long long)cnt[3], cnt[3] ? ns[3] / 1e6 / cnt[3] : 0, 0); LOG("[prof] of them fenced inside a command list: %llu (%.1f ms each)", (unsigned long long)inl, inl ? inl_ns / 1e6 / inl : 0); inl = inl_ns = 0; memset(cnt, 0, sizeof cnt); memset(ns, 0, sizeof ns); } } }
     return r;
+}
+// ---------- Legends: Z-A: the fence lag without the overwrite (DM_NVN_LAG_SAFE=0: the plain lag, as up to v0.11) ----------
+// The game keeps two copies of what it fills each frame. Its frame end (main+0x1813990) waits for the frame before (the call at main+0x1814734), submits this one (main+0x18b9f3c),
+//   presents and acquires (main+0x17fb5e0), and only then counts +0xf0 down, which lets the next frame be written into the copy the frame before used. The plain lag let that
+//   wait end a frame early, so the next frame could be written over the one the GPU was still drawing. Here the wait is put off, not shortened: this frame goes to the queue at
+//   once (the GPU has its next work ready), then the frame before is waited for in full at the end of that acquire. Any other wait of the game is a full one.
+//   lag_step is the rule by itself (tests/t_lag_safe.c): 0 in full, 1 a submission early (the plain lag), 2 put off (*owed: the newest fence put off)
+static _Thread_local int g_lag_site; static _Thread_local uint64_t g_lag_owed;
+int nvn_lag_safe(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_LAG_SAFE"); v = DM_PORT_LUMIOSE && !(e && !strcmp(e, "0")); } return v; }
+void nvn_lag_site(int on) { g_lag_site = on; }
+void nvn_lag_finish(void) { uint64_t f = g_lag_owed; if (!f) return; g_lag_owed = 0; mtl_wait(f, UINT64_MAX); }
+static int lag_step(int lag, int at30, int safe, int site, uint64_t fence, uint64_t *owed) {
+    if (!lag || at30) return 0;
+    if (!safe) return 1;
+    if (!site) return 0;
+    if (fence > *owed) *owed = fence;
+    return 2;
 }
 static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout) {
     // 3: an acquired image's previous present (nvnWindowAcquireTexture, perf-1124 G1): the replay up to that present, then its fence; 4: a fence the game set with the
@@ -143,7 +163,10 @@ static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout) {
     //   a frame: game, replay and GPU take turns, the GPU idles ~11 ms a frame at 75 % busy and its clock stays at 222 MHz of 832. Unsafe where the game rewrites
     //   memory the GPU still reads or reads back what the GPU wrote: a test switch only
     { static int64_t lag = -1; if (lag < 0) { const char *e = getenv("DM_NVN_SYNC_LAG"); lag = e ? atoll(e) : za_lag_default(); if (lag < 0 || lag > 2) lag = 0; if (lag) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the game's fence waits end %lld submission(s) early (an experiment)", (long long)lag, (long long)lag); }
-      if (lag && g_lag_here && timeout && o->fence != UINT64_MAX && o->fence > (uint64_t)lag) { uint64_t f = o->fence - (uint64_t)lag;
+      int how = lag && g_lag_here && timeout && o->fence != UINT64_MAX && o->fence > (uint64_t)lag ? lag_step((int)lag, 0, nvn_lag_safe(), g_lag_site, o->fence, &g_lag_owed) : 0;
+      if (how == 2) { static int said; if (!said++) LOG("[nvn] the frame end's wait is put off until its frame is in the queue (DM_NVN_LAG_SAFE)");
+          return mtl_wait(o->fence, 0) ? NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED : NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED; }
+      if (how == 1) { uint64_t f = o->fence - (uint64_t)lag;
           if (mtl_wait(f, 0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
           return mtl_wait(f, timeout) ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; } }
     if (mtl_wait(o->fence, 0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
@@ -337,8 +360,7 @@ static uint64_t g_acq_wait_ns, g_pq_wait_ns;   // Accumulated display-link wait 
 static uint64_t g_fs_start, g_fs_wait;   // frame step (fstep_tick): when the first acquire after a present returned (the frame's start, 0 = none yet), and its pacing wait
 uint64_t dm_nvn_frame_count(void) { return g_frame; }
 extern uint64_t g_t0_ns;   // Host process start point (main.c; same base as the UIMSG timestamps)
-NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsync *s, int *idx) {
-    NVN_WHERE();
+static NVNwindowAcquireTextureResult win_acquire(NVNwindow *w, NVNsync *s, int *idx) {
     win_t *o = (win_t *)w;
     *idx = o->ntex ? o->next++ % o->ntex : 0;
     // Vsync blocks here (real-device NVN: when all textures in the swapchain are waiting for display, wait for the next one to be released), not in present -- the game often calls present while holding a lock
@@ -377,6 +399,12 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     // (the swapchain texture is available once the work fenced above is done; an `if (0)` left here made the frame-start line below dead code)
     if (!g_fs_start) { g_fs_start = now_ns(); g_fs_wait = pace_ns; }   // the frame starts when the first acquire after a present returns: on a display-link tick when on time
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
+}
+NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsync *s, int *idx) {
+    NVN_WHERE();
+    NVNwindowAcquireTextureResult r = win_acquire(w, s, idx);
+    if (DM_PORT_LUMIOSE) nvn_lag_finish();   // (DM_NVN_LAG_SAFE: the frame before is done before the next may be written)
+    return r;
 }
 // The older API (NVN 53, Super Mario 3D World + Bowser's Fury): the queue waits for the texture on the GPU and no sync object is handed out. The host replays in submission order, so later commands already come after earlier presents; the same as WindowAcquireTexture without a sync object
 NVN(nvnQueueAcquireTexture, NVNqueueAcquireTextureResult, NVNqueue *q, NVNwindow *w, int *idx) {

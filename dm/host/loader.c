@@ -1270,6 +1270,18 @@ static int gr_hooks(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: DM_GR: the game renderer: %d of %s's graphics functions go to the host", m->name, n, gi == 1 ? "Shield 1.3.2" : gi == 2 ? "Sword 1.3.2" : gi == 3 ? "Legends: Arceus 1.1.1" : gi == 4 ? "Scarlet / Violet 4.0.0" : "Legends: Z-A 2.0.2");
     return n;
 }
+// The game's own functions with ours around them (dt.h the tool, wraps.c what is wrapped): in after every other patch, so a place one of those changed is refused
+#include "dt.h"
+extern int dt_seal(dt_area *) __attribute__((weak)); extern uint8_t *dt_map(dt_area *, uint64_t) __attribute__((weak));
+extern int dm_wraps(uint8_t *, uint64_t, dt_area *, int, int (*)(uint64_t, uint32_t)) __attribute__((weak));
+static dt_area g_dt; static const module_t *g_dt_m; static int64_t g_dt_p0, g_dt_p1;
+static int dt_ok(uint64_t off, uint32_t n) { return !overlaps_rewrite(g_dt_m, off, n, g_dt_p0, g_dt_p1); }
+static int wraps(module_t *m, int64_t p0, int64_t p1, int game) {
+    g_dt_m = m; g_dt_p0 = p0; g_dt_p1 = p1;
+    int n = dm_wraps ? dm_wraps(m->base, m->text_end, &g_dt, game, dt_ok) : 0;
+    if (g_dt.p && !dt_seal(&g_dt)) die("%s: the wraps' code cannot be made executable", m->name);
+    return n;
+}
 // Legends: Z-A 2.0.2 at 60 (DM_FPS_TARGET=60, not Dynamic; DM_ZA_60=0 leaves it out), after seedds/nxnative (MIT, 999bfbb7): the game's frame clock (main+0x1b29660)
 //   reads a mode byte (LDRB W20, [X9, #0x20] at +0x1b296d8) for both the present interval and the simulation step: mode 0 is one 60 Hz tick a frame, 1 two. Made MOV W20, WZR:
 //   always one vsync. Fixed: a frame that runs late is slow motion
@@ -1288,7 +1300,7 @@ static int builtin_patches(module_t *m, uint64_t lim, int64_t p0, int64_t p1, in
     if (strcmp(m->name, "main")) return 0;
     int n = bmod_apply(m, lim, p0, p1);
     if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1) + pal_lua60(m, p0, p1) + pal_quality(m, p0, p1) + gr_hooks(m, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
-    if (!strncasecmp(m->build_id, "b1f12fd919eae86ab8a978317677e64b", 32)) return n + za_60(m, p0, p1) + za_quality(m, p0, p1) + gr_hooks(m, p0, p1);   // (Legends: Z-A 2.0.2: none of the Sword / Shield patches are its)
+    if (!strncasecmp(m->build_id, "b1f12fd919eae86ab8a978317677e64b", 32)) return n + za_60(m, p0, p1) + za_quality(m, p0, p1) + gr_hooks(m, p0, p1) + wraps(m, p0, p1, 4);   // (Legends: Z-A 2.0.2: none of the Sword / Shield patches are its)
     if (!strncasecmp(m->build_id, "aee8f150dda1b5a838806e1a5ea6827a", 32)) return n + arc_wide(m, lim, p0, p1) + arc_res(m, p0, p1) + arc_wide_render(m, p0, p1) + arc_pool_retry(m, lim, p0, p1) + arc_scale(m, lim, p0, p1) + gr_hooks(m, p0, p1);   // (Legends: Arceus 1.1.1: its 60 is hle_nvn.c arc_step, not the Sword / Shield patch; the game renderer after its patches)
     n += wide_patch(m, lim, p0, p1);
     n += galar_shadow_patch(m, p0, p1) + galar_draw_patch(m, p0, p1) + galar_step_pin(m, p0, p1);
@@ -1443,6 +1455,11 @@ static void *map_fixed_or_any(uint64_t want, size_t len, const char *name) {
         LOG("[RED] recomp: %s not mapped at %#llx (taken): anywhere, so its recompiled code cannot be used", name, (unsigned long long)want); }
     return mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 }
+// The game's image; Legends: Z-A's main has the room for our hooks right below it (dt_map). Not with code plugins: their block has an order of its own (above), the room is looked for later then
+static void *map_module(const module_t *m, uint64_t want, size_t len) {
+    uint8_t *p = DM_PORT_LUMIOSE && !want && !g_place && !strcmp(m->name, "main") && dt_map ? dt_map(&g_dt, len) : NULL;
+    return p ? p : map_fixed_or_any(want, len, m->name);
+}
 // what lies between (ro and data on the same page can only go together) is writable
 static void map_image(module_t *m, const char *dir) {
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
@@ -1453,7 +1470,7 @@ static void map_image(module_t *m, const char *dir) {
         if (sz < fl) die("%s is shorter than FILE_IMAGE_LEN %#llx", path, (unsigned long long)fl);
         m->size = m->image_size; m->patch_len = (sz - fl + 0x3FFF) & ~0x3FFFull;
         if (m->patch_len > pre) die("%s patch area of %#llx bytes does not fit in the %#llx before the base", path, (unsigned long long)m->patch_len, (unsigned long long)pre);
-        uint64_t rb = recomp_base(m->name); uint8_t *a = map_fixed_or_any(rb ? rb - pre : 0, pre + m->size, m->name);
+        uint64_t rb = recomp_base(m->name); uint8_t *a = map_module(m, rb ? rb - pre : 0, pre + m->size);
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - fl); free(raw);
@@ -1469,7 +1486,7 @@ static void map_image(module_t *m, const char *dir) {
         return;
     }
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
-    m->base = map_fixed_or_any(recomp_base(m->name), m->size, m->name);
+    m->base = map_module(m, recomp_base(m->name), m->size);
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw);
     recomp_snap(m);

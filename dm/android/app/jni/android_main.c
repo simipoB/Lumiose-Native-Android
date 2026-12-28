@@ -957,6 +957,7 @@ static int nr_auto_res(void) {   // (g_res_auto_now: the slider moved while play
 static int nr_auto_floor(void) {
     extern float nr_res_scale(void) __attribute__((weak)), nr_res_floor(void) __attribute__((weak));
     if (!nr_auto_res() || !nr_res_scale) return 0;
+    extern int nr_res_game_lowest(void) __attribute__((weak)); int gl = nr_res_game_lowest ? nr_res_game_lowest() : -1; if (gl >= 0) return gl;   // (Legends: Z-A judges by its own levels: za_res.c)
     const char *m = getenv("DM_NR_RES_MIN"); float lo = nr_res_floor ? nr_res_floor() : m ? (float)atof(m) : 0.5f; if (lo < 0.25f) lo = 0.25f;
     return nr_res_scale() <= lo + 0.01f;
 }
@@ -1333,7 +1334,7 @@ void dm_calib_window(double cpu, double gpu, double frame) {
         fprintf(stderr, "[calib] started: about %d windows of play (300 frames each) from the next one, loads and heat left out\n", CAL_NEED); return; }
     int loading = atomic_exchange(&g_load_seen, 0), th = -1;
     { char tb[96]; if (!g_th_st) thermal_text(tb, sizeof tb); if (g_th_mgr && g_th_st) th = g_th_st(g_th_mgr); }
-    extern float nr_res_scale(void) __attribute__((weak)); double sc = nr_res_scale ? nr_res_scale() : 1;
+    extern float nr_res_total(void) __attribute__((weak)); double sc = nr_res_total ? nr_res_total() : 1;   // (with a game's own levels counted)
     int done = cal_add(&g_cal, cpu, gpu, frame, sc, loading, th);
     fprintf(stderr, "[calib] window: CPU %.1f / GPU %.1f / frame %.1f ms (90th percentiles), scale %.2f%s%s: %d of %d\n", cpu, gpu, frame, sc,
             loading ? ", a load: left out" : "", th >= 3 ? ", hot: left out" : "", g_cal.n, CAL_NEED);
@@ -2210,6 +2211,8 @@ static void pin_update(void) {
 // worked against the frame's period (nvn_vk.c mtl_present). That is what brings the fastest cores and higher clocks when the game needs them, and lower ones
 // when it does not (LAS Recomp's Android port: the prime core otherwise stays parked). The presenting thread also gets the most urgent priority an app may set
 static void *g_hint; static int g_hint_failed; static int64_t g_hint_target;
+// what the clocks aim at now, ms (za_res.c, nr_tex.c: a GPU time near it says nothing about the picture); 0: no session, nobody asks
+double dm_clock_target_ms(void) { return __atomic_load_n(&g_hint, __ATOMIC_RELAXED) ? __atomic_load_n(&g_hint_target, __ATOMIC_RELAXED) / 1e6 : 0; }
 // A/B in one run (DM_AB=<frames>:<key>): the switch named <key> alternates every <frames> presented frames, on (1) in the odd stretches, so both sides run in the
 //   same heat: a phone that warms up throttles its cores (a Galaxy S25+ from 4.47 to 1.4 GHz in a long session, 2026-11-09), and two runs one after the other
 //   differed by more than most changes (the A/B idea from another Android port of a Switch game). Returns -1 when <key> is not under test, else 0 or 1. The present line (nvn_vk.c)
@@ -2233,7 +2236,7 @@ int dm_ab_side(void) {   // the side of the frame just presented (-1: no DM_AB);
 //   settings that held 30 on a Mali-G925 in another Android port of a Switch game, which moved to 25 ms of 33 for its 30 fps. DM_AB=<n>:hint compares the two
 static int64_t hint_target(uint64_t period_ns) {
     static int pct = -1; if (pct < 0) { const char *e = getenv("DM_HINT_TARGET"); pct = e ? atoi(e) : 75; if (pct < 30 || pct > 100) pct = 75; }
-    int ab = dm_ab("hint"); int p = ab < 0 ? (power_saver() ? 100 : pct) : ab ? 75 : 100;   // (battery saver: the whole frame, so the clocks stay as low as the frame allows)
+    int ab = dm_ab("hint"); int p = ab < 0 ? (power_saver() ? DM_PORT_LUMIOSE ? 80 : 100 : pct) : ab ? 75 : 100;   // (battery saver: the whole frame, so the clocks stay as low as the frame allows; Legends: Z-A four fifths: closer to the whole frame, za_res.c cannot tell a slowed-down GPU from a slow one)
     return (int64_t)period_ns * p / 100;
 }
 static void *(*p_hint_mgr)(void); static void *(*p_hint_create)(void *, const int32_t *, size_t, int64_t);

@@ -1136,10 +1136,28 @@ static const float RES_STEPS[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.3
 static int shadow_half_mode(void) { static int m = -2; if (m == -2) { const char *e = getenv("DM_NR_SHADOW_HALF"); m = e && !strcmp(e, "auto") ? -1 : e && *e && atoi(e) ? 1 : 0; } return m; }
 int nr_shadow_half(void) { int m = shadow_half_mode(); return m >= 0 ? m : g_shadow_half; }   // (gr_exec.c: the shadow maps every other frame now)
 double nr_gpu_last_ms(void);
+// ---------- A game with an automatic resolution of its own (Legends: Z-A; host/za_res.c judges it, wraps.c hooks it): every frame it leaves its level to the GPU's time it says so here,
+//   and this one stands aside, at the settings' scale: both judged the same GPU time, and each took the other's step for its own. Half a second without a word and it is ours again ----------
+static _Atomic uint64_t g_game_ns; static _Atomic float g_game_share = 1.0f; static _Atomic int g_game_low;
+static uint64_t res_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+void nr_res_game(float share, int lowest) { atomic_store(&g_game_share, share); atomic_store(&g_game_low, lowest); atomic_store(&g_game_ns, res_now()); }
+static int res_game_on(void) { uint64_t t = atomic_load(&g_game_ns), n; return t && ((n = res_now()) < t || n - t < 500000000ull); }
+static float res_ceiling(void) { float hs = res_host(); if (!(hs > 0)) return 1; float w = (float)(int)(hs * 20 + 0.5f) / 20; return w > 0.99f ? 1 : w < 0.25f ? 0.25f : w; }
+int nr_res_game_lowest(void) { return res_game_on() ? atomic_load(&g_game_low) : -1; }     // (1: the game is at its lowest level, 0: not; -1: the game does not judge now)
+float nr_res_total(void) { return nr_res_scale() * (res_game_on() ? atomic_load(&g_game_share) : 1.0f); }   // (what the 3D is drawn at, of its full width, both counted)
 // The phone's heat narrows the budget (android_main.c heat_now, every 5 s: Android's headroom, 1.0 = throttling): a phone at 60-90 % of the budget never stepped
 //   down, and warmed into its clock caps over a long session. 1.0 = the whole budget
 static _Atomic float g_res_heat = 1.0f;
 void nr_res_heat(float f) { if (f > 0.5f && f <= 1.0f) atomic_store(&g_res_heat, f); }
+float nr_res_heat_left(void) { return atomic_load(&g_res_heat); }
+extern double dm_clock_target_ms(void) __attribute__((weak));   // (android_main.c: the time the clocks are set for; 0: nobody asks)
+static double res_whole(void) {   // (without the heat)
+    static double b0 = -1;
+    if (b0 < 0) { double b; const char *e = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"), *cp = getenv("DM_FPS_CAP"); b = e ? atof(e) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); if (b < 4) b = 33.3; b0 = b; }
+    return b0;
+}
+// (the heat never narrows it to what the clocks aim at anyway: every scale would look too slow. za_res.c has the story)
+static double res_budget(void) { double b = res_whole(), h = b * atomic_load(&g_res_heat), t = dm_clock_target_ms ? dm_clock_target_ms() / 0.85 : 0; return h > t ? h : t < b ? t : b; }
 // The automatic scale's floor: DM_NR_RES_MIN, raised to 70 % on Mali (Arm's vendor ID: Arm's own driver and PanVK alike). Lumiose Native on a Mali-G610 MC6
 //   (Infinix GT 20 Pro, panvk v1.1.9, 12-17) lost the GPU in battle twice, 20 and 110 frames after auto stepped from 70 to 60 %, after a whole battle at 70 %.
 //   DM_NR_RES_MALI_MIN in env.txt sets the Mali floor (0.25 .. 1). Also android_main.c nr_auto_floor (the guard's "lightest scale"); before the device: DM_NR_RES_MIN
@@ -1151,6 +1169,14 @@ float nr_res_floor(void) {
         mali_min = N.props.vendorID == 0x13B5 ? v : 0;
         if (mali_min > g_res_min + 0.001f) NLOG("resolution scale: automatic stops at %d %% on Mali, not %d %% (the GPU was lost under 70 %% on a G610; DM_NR_RES_MALI_MIN)", (int)(mali_min * 100 + 0.5f), (int)(g_res_min * 100 + 0.5f)); }
     return g_res_min > mali_min ? g_res_min : mali_min;
+}
+// what the game's own judge is given: the frame's budget (the heat not counted: nr_res_heat_left), the least the picture may be and the most, of its full width; 0: this renderer is still on its way to the settings' scale
+int nr_res_limits(double *budget, float *least, float *most) {
+    if (g_res_cur < 0) res_init();
+    int a = __atomic_load_n(&g_res_auto, __ATOMIC_RELAXED); float c = res_ceiling();
+    *budget = res_whole(); *least = a && g_res_min < 0.55f ? g_res_min : 0.55f; *most = a ? c : 1;     // (a held percentage: the game's levels work under it as they always did)
+    { float m = nr_res_floor(); if (m <= g_res_min + 0.001f) m = 0; if (!a && g_res_cur > 0.25f) m /= g_res_cur; if (m > 1) m = 1; if (*least < m) *least = m; }   // (the game's levels and this scale together not under the Mali floor)
+    return !a || g_res_cur > c - 0.001f;
 }
 void nr_res_frame(void) {
     g_res_frames++; grave_tick();
@@ -1165,17 +1191,22 @@ void nr_res_frame(void) {
     if (hs > 0) { float want = (float)(int)(hs * 20 + 0.5f) / 20; if (want > 0.99f) want = 1; if (want < 0.25f) want = 0.25f;   // (the settings' scale: the ceiling under auto)
         if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) ? want != g_res_cur : g_res_cur > want + 0.001f) { res_request(want); return; } }
     if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED)) return;
-    static double sum; static int n, up_ok, cool; static double budget0 = -1;
-    if (budget0 < 0) { double budget; const char *b = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"); const char *cp = getenv("DM_FPS_CAP"); budget = b ? atof(b) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); if (budget < 4) budget = 33.3; budget0 = budget; }
+    static double sum; static int n, up_ok, cool, ended;
+    if (res_game_on()) {
+        sum = 0; n = up_ok = cool = 0; ended = 1; g_shadow_half = 0; float c = res_ceiling();
+        if (g_res_cur < c - 0.001f) { if (atomic_load(&g_rp.state) == 0) NLOG("resolution scale: the game's own automatic resolution judges now: back to %d %%", (int)(c * 100 + 0.5f)); res_request(c); }
+        return; }
     double g = nr_gpu_last_ms(); if (g > 0 && g < 1000) { sum += g; n++; }
     if (n < 60) return;
     double avg = sum / n; sum = 0; n = 0;
     if (cool > 0) { cool--; return; }
-    double budget = budget0 * atomic_load(&g_res_heat);
+    double budget = res_budget();
     int k = 0; while (k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) && RES_STEPS[k] > g_res_cur + 0.001f) k++;
     float down = k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) ? RES_STEPS[k + 1] : g_res_cur, up = k > 0 ? RES_STEPS[k - 1] : 1.0f;
     if (avg > 0.9 * budget && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, budget); g_shadow_half = 1; up_ok = 0; cool = 1; return; }
-    float lo = nr_res_floor();
+    float lo = nr_res_floor(); int first = ended; ended = 0;
+    if (first && avg > 0.9 * budget) { float sh = atomic_load(&g_game_share);     // (just after the game's own: straight to about what it needed, not 10 % at a time)
+        while (k + 1 < (int)(sizeof RES_STEPS / sizeof *RES_STEPS) && RES_STEPS[k + 1] >= sh - 0.03f && RES_STEPS[k + 1] >= lo - 0.001f) down = RES_STEPS[++k]; }
     if (avg > 0.9 * budget && down >= lo - 0.001f && down < g_res_cur) { NLOG("resolution scale: GPU %.1f ms of %.1f: lower", avg, budget); res_request(down); up_ok = 0; cool = 1; return; }
     double r = (double)up * up / ((double)g_res_cur * g_res_cur);   // (the pixels a step up adds; the GPU's time grows less than that, so this errs on staying)
     if (hs > 0 && up > hs + 0.001f) up = g_res_cur;   // (not above the settings' scale)
