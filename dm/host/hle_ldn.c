@@ -8,14 +8,15 @@
 // With a room set (DM_RELAY / DM_RELAY_ROOM: the in-game menu's Online room) the same runs over the room server's virtual network instead (hle_relay.c): this phone's
 // address is its virtual one (10.13.0.x), the announcements go to the network's broadcast, and joins and node lists are datagrams on port 11453 (the server link is TCP:
 // they arrive, in order); a member gone is the server's notice.
-// Off while mods are on (DM_MODS_ACTIVE, android_main.c boot_guard): Initialize reports failure, so the game says local play is unavailable. Off by default too
-// (since v0.97): on only with DM_LDN=1 (the menu's Online page, Local play) or an online room (DM_RELAY_ROOM). Most Dynamax crash logs (the game's memory pool running
+// Off while mods are on (DM_MODS_ACTIVE, android_main.c boot_guard): Initialize reports failure, so the game says local play is unavailable. By default Sword / Shield
+// are on Auto (from Y on: ldn_mode below), Legends: Z-A is on (is_za) and the other games off (since v0.97): DM_LDN, the menu's Online page. Most Dynamax crash logs (the game's memory pool running
 // dry, #211 #341) had local play hosting in the background the whole time (Pia threads made and dropped every few seconds)
 // Structures (offsets in bytes) as switchbrew documents them: NetworkInfo 0x480 = NetworkId 0x20 (IntentId 0x10: LocalCommunicationId u64, SceneId u16 at +0xa;
 // SessionId 0x10), CommonNetworkInfo 0x30 at +0x20 (Bssid 6, Ssid 0x22 {u8 length, 33 bytes}, Channel s16 +0x28, LinkLevel +0x2a, NetworkType +0x2b),
 // LdnNetworkInfo 0x430 at +0x50 (ServerRandom 16, SecurityMode u16 +0x10, StationAcceptPolicy +0x12, NodeCountMax +0x16, NodeCount +0x17, 8 NodeInfo of 0x40 at
 // +0x18 {Ipv4 u32, Mac 6, NodeId +0xa, IsConnected +0xb, UserName 0x21 +0xc, LocalCommunicationVersion s16 +0x2e}, AdvertiseDataSize u16 +0x21a, AdvertiseData 0x180 +0x21c)
 #include "hle.h"
+#include "dm_input.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <ifaddrs.h>
@@ -23,6 +24,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -41,7 +43,31 @@ static void *_Atomic g_ev; static uint32_t g_ip, g_mask; static pthread_t g_th; 
 int relay_start(void); int relay_active(void); uint32_t relay_vip(void); void relay_on_left(void (*fn)(uint32_t));
 int relay_bind(int fd, const struct sockaddr_in *a); long relay_sendto(int fd, const void *b, unsigned long n, const struct sockaddr_in *to);
 long relay_recvfrom(int fd, void *b, unsigned long n, int flags, struct sockaddr_in *from);
-static int g_relay, g_join = -1; static uint32_t g_maddr[MAXN]; static uint16_t g_mport[MAXN]; static struct sockaddr_in g_hostaddr;
+static int g_relay, g_solo, g_join = -1; static uint32_t g_maddr[MAXN]; static uint16_t g_mport[MAXN]; static struct sockaddr_in g_hostaddr;
+// The mode (DM_LDN, live from the menu): 0 off, 1 Wi-Fi, 2 solo: a lobby on this phone alone, no sockets, so "Invite Others" at a Max Raid Den opens and the den skip works offline
+// (the date-skip idea and first version: DaKaufeeBoii's Galar-Native-Android fork, GPL-3.0, 9bf47981)
+// 3 Auto (Sword / Shield's default, DM_LDN unset): off until the player opens the Y-Comm (Y pressed), then on for AUTO_MS after the last press, and for as long as others
+//   are in the session or an online room is joined. The game asks for local wireless all the time in the field (1,000 Initialize calls an hour, Y never pressed):
+//   simply on, it would host in the background through every battle; simply off, Y ends in an error
+enum { AUTO_MS = 10 * 60000 };
+static _Atomic int g_ldn_mode = -1; static _Atomic uint64_t g_y_at; static _Atomic int g_in_room;
+static uint64_t my_program(void);
+static int is_galar(void) { uint64_t p = my_program(); return p == 0x0100ABF008968000ull || p == 0x01008DB008C2C000ull; }
+// Legends: Z-A: on unless switched off. It asks for local wireless only when the player opens Link Play (17 logged sessions without Link Play: not one Initialize), and with it
+//   refused the game's network request there (nifm's local mode, hle_offline.c) fails into its error screen, as the Y-Comm did in Sword / Shield
+static int is_za(void) { return my_program() << 8 == 0x0100F43008C44000ull << 8; }   // (the Switch 2 edition, 0400..., too)
+static int parse_ldn_mode(const char *m) { return m && !strcmp(m, "solo") ? 2 : m && !strcmp(m, "1") ? 1 : m && !strcmp(m, "off") ? 0 : is_galar() ? 3 : is_za(); }
+static uint64_t ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
+static int ldn_setting(void) { int m = atomic_load(&g_ldn_mode); if (m < 0) { m = parse_ldn_mode(getenv("DM_LDN")); int u = -1; if (!atomic_compare_exchange_strong(&g_ldn_mode, &u, m)) m = u; } return m; }
+void dm_ldn_set_mode(const char *mode) { atomic_store(&g_ldn_mode, parse_ldn_mode(mode)); }
+void dm_ldn_set_room(int in) { atomic_store(&g_in_room, in); }   // an online room joined / left (OnlineBridge.java, by the menu's DM_LDN_ROOM)
+void dm_ldn_y(void) {   // the game's Y pressed (hle_hid.c, any source)
+    if (ldn_setting() != 3) return;
+    uint64_t t = ms_now(), was = atomic_exchange(&g_y_at, t); if (!was || t - was > AUTO_MS) LOG("[ldn] Y: local play on (Auto)"); }
+static int ldn_others(void);
+static int ldn_mode(void) {   // the mode now: Auto is on or off
+    int m = ldn_setting(); if (m != 3) return m;
+    uint64_t y = atomic_load(&g_y_at); return atomic_load(&g_in_room) || (y && ms_now() - y < AUTO_MS) || ldn_others() ? 1 : 0; }
 static long vsend(int fd, const void *b, size_t n, uint32_t ip, uint16_t port) {   // a datagram on the virtual network
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(ip) }; return relay_sendto(fd, b, n, &to); }
 
@@ -52,7 +78,7 @@ void ldn_signal_event(void) { ev(); }   // (hle_zald.c)
 // ZA Recomp's local-wireless protocol (hle_zald.c): the Wi-Fi / VPN transport since 12-17 (the phones, and ZA Recomp PCs for Z-A, play together; two copies of the app on
 //   one phone too). Chosen at Initialize when not in an online room (and not solo); DM_LDN_PROTO=old: the earlier protocol below (PKLDN1)
 static int g_zald;
-int zald_wanted(void); int zald_init(void); void zald_fini(void); int zald_state(void); int zald_reason(void); int zald_in_session(void);
+int zald_wanted(void); int zald_others(void); int zald_init(int alone); void zald_fini(void); int zald_state(void); int zald_reason(void); int zald_in_session(void);
 Result zald_open_ap(void); Result zald_close_ap(void); Result zald_create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc); Result zald_destroy(void);
 Result zald_adv(const void *d, uint64_t n); Result zald_policy(int p); Result zald_reject(uint32_t ip); Result zald_open_sta(void); Result zald_close_sta(void);
 Result zald_scan(uint8_t *out, int *count, int max, const uint8_t *filter); Result zald_connect(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int ver);
@@ -94,6 +120,12 @@ static void node_set(uint8_t *ni, int k, uint32_t ip, const char *name, int16_t 
     memcpy(n, &ip, 4); mac_of(ip, n + 4); n[0xa] = (uint8_t)k; n[0xb] = 1; strncpy((char *)n + 0xc, name, 0x20); memcpy(n + 0x2e, &ver, 2);
 }
 static int node_count(const uint8_t *ni) { int c = 0; for (int k = 0; k < MAXN; k++) if (ni[NODES + k * NODE + 0xb]) c++; return c; }
+static int ldn_others(void) { if (g_zald) return zald_others(); return !g_solo && (g_state == ST_AP_CREATED || g_state == ST_CONNECTED) && node_count(g_ni) > 1; }   // (someone else in the session)
+static void solo_start(const char *why) {   // (g_mu held) a lobby on this phone alone, no sockets
+    static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ (unsigned)getpid());
+    g_solo = 1; g_ip = 0x0A0D0001u; g_mask = 0xFFFF0000u;   /* 10.13.0.1: the game refuses a loopback address (DaKaufeeBoii d11f9b1) */
+    for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
+    static const char *last; if (last != why) { last = why; LOG("[ldn] %s", why); } }
 
 // ---------- the host side ----------
 static int send_all(int fd, const void *b, size_t n) { const uint8_t *p = b; while (n) { ssize_t w = send(fd, p, n, MSG_NOSIGNAL); if (w <= 0) return 0; p += w; n -= (size_t)w; } return 1; }
@@ -229,22 +261,27 @@ static void start_thread(void *(*fn)(void *)) { pthread_t t; if (!pthread_create
 HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless over the phone's Wi-Fi or a VPN (mods and cheats may stay on)", Result, h_ldn_Init, void) {
     pthread_mutex_lock(&g_mu); Result r = RES_OK; g_zald = 0;
     if (mods_on()) { static int said; if (!said++) LOG("[ldn] mods or cheats are on: local play stays on (the player's choice; play with the same mods as the others, or none)"); }
-    const char *on = getenv("DM_LDN"), *room = getenv("DM_RELAY_ROOM");
-    if (!(on && !strcmp(on, "1")) && !(room && *room)) { LOG("[ldn] local play is off (menu: Online, Local play; DM_LDN=1 turns it on)"); r = RES_FAIL; }
+    int mode = ldn_mode(); const char *room = getenv("DM_RELAY_ROOM"); g_solo = 0; g_relay = 0;
+    if (mode == 0 && !(room && *room)) { static int said; if (!said++) LOG("[ldn] local play is off (%s)", ldn_setting() == 3 ? "Auto: Y turns it on" : "menu: Online, Local play"); r = RES_FAIL; }
+    else if (mode == 2 && !(room && *room)) solo_start("local play in solo mode: a lobby on this phone only (den skip)");   // (mods and cheats may stay on: nobody else joins)
     else if ((g_relay = getenv("DM_RELAY_ROOM") && *getenv("DM_RELAY_ROOM")) && !relay_start()) { LOG("[RED] [ldn] the online room could not be joined (see [relay] above): local play is off"); r = RES_FAIL; }
     else if (g_relay) { g_ip = relay_vip(); g_mask = 0xFFFF0000u; relay_on_left(peer_left); for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0;
         struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over the online room, this phone %s", inet_ntoa(a)); }
-    else if (zald_wanted()) { g_zald = 1; if (zald_init()) { g_zald = 0; r = RES_FAIL; } }   // (hle_zald.c: ZA Recomp's protocol)
+    else if (zald_wanted()) { g_zald = 1; int z = zald_init(is_za()); if (z) { g_zald = 0;
+        // no network and no friend to reach (mobile data only, flight mode): Sword / Shield's Y-Comm opens all the same and finds nobody, in place of error 2618-0006.
+        //   Each Initialize looks again, so a Wi-Fi network or a room that comes later is used
+        if (z == -2 && is_galar()) solo_start("nobody can be reached (no Wi-Fi, no room, no friend's address): the Y-Comm opens on this phone alone"); else r = RES_FAIL; } }   // (hle_zald.c: ZA Recomp's protocol)
     else if (!wifi_addr(&g_ip, &g_mask)) { { static int said; if (!said++) LOG("[ldn] no Wi-Fi address: local play needs the phone on a Wi-Fi network (mobile data is not used for it)"); } r = RES_FAIL; }
     else { static int seeded; if (!seeded++) srand((unsigned)time(NULL) ^ g_ip ^ (unsigned)getpid());
            for (int k = 0; k < MAXN; k++) g_member[k] = -1; g_state = ST_INIT; g_reason = 0; struct in_addr a = { htonl(g_ip) }; LOG("[ldn] local play over Wi-Fi, this phone %s", inet_ntoa(a)); }
     pthread_mutex_unlock(&g_mu); return r;
 }
-int dm_ldn_in_session(void) { if (g_zald) return zald_in_session(); int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (whether a session is open; cheats keep running since 12-17)
+int dm_ldn_in_session(void) { if (g_zald) return zald_in_session(); if (g_solo) return 0; int s = g_state; return s == ST_AP || s == ST_AP_CREATED || s == ST_STATION || s == ST_CONNECTED; }   // (whether a session is open; cheats keep running since 12-17)
 HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless: everything closed", void, h_ldn_Fini, void) {   // the state event goes with the session (as the service: after Finalize nothing signals it); the game attaches one again after its next Initialize. Signalling the
     //   old one there (Initialize's state change) bound a new kernel event over memory the game had destroyed or reused: Sword / Shield aborted in TryWaitSystemEvent (12-17)
     //   g_ev is cleared FIRST: zald_fini's own state change (-> none) signalled it before, and Shield still aborted after a second Initialize (12-17 again)
-    g_ev = NULL; if (g_zald) { zald_fini(); g_zald = 0; return; } pthread_mutex_lock(&g_mu); teardown_locked(); g_state = ST_NONE; pthread_mutex_unlock(&g_mu); g_ev = NULL; }
+    if (ldn_others()) atomic_store(&g_y_at, ms_now());   // (played with others until now: Auto stays on for its time from here, the way back into the lobby)
+    g_ev = NULL; if (g_zald) { zald_fini(); g_zald = 0; return; } pthread_mutex_lock(&g_mu); teardown_locked(); g_solo = 0; g_state = ST_NONE; pthread_mutex_unlock(&g_mu); g_ev = NULL; }
 HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless state", int, h_ldn_State, void) { if (g_zald) return zald_state(); return g_state; }
 HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local wireless state event: fires on every change", void, h_ldn_Attach, void *e) { hle_bind_system_event(e, 0); g_ev = e; }
 HLE_FORCE("_ZN2nn3ldn19GetDisconnectReasonEv", "local wireless: why the last network ended", int, h_ldn_DiscReason, void) { if (g_zald) return zald_reason(); return g_reason; }
@@ -264,6 +301,7 @@ static Result create(const uint8_t *nc, const uint8_t *sc, const uint8_t *uc) { 
     g_ni[LDN + 0x16] = nc[0x12] && nc[0x12] <= MAXN ? nc[0x12] : MAXN;                          // node count max
     int16_t ver; memcpy(&ver, nc + 0x14, 2); node_set(g_ni, 0, g_ip, (const char *)uc, ver); g_ni[LDN + 0x17] = 1;
     memcpy(g_sec, sc, sizeof g_sec);
+    if (g_solo) { g_state = ST_AP_CREATED; g_node = 0; ev(); LOG("[ldn] hosting a solo lobby (den skip)"); pthread_mutex_unlock(&g_mu); return RES_OK; }
     if (g_relay) {   // in a room: the announcement and the joins over the virtual network
         g_beacon = socket(AF_INET, SOCK_DGRAM, 0); g_join = socket(AF_INET, SOCK_DGRAM, 0);
         struct sockaddr_in ja = { .sin_family = AF_INET, .sin_port = htons(PORT_JOIN), .sin_addr.s_addr = htonl(g_ip) };
@@ -312,6 +350,7 @@ static int passes(const uint8_t *ni, const uint8_t *f) {
 }
 static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) { if (g_zald) return zald_scan(out, count, max, filter);
     if (count) *count = 0; if (g_state != ST_STATION && g_state != ST_AP && g_state != ST_AP_CREATED) return RES_FAIL;   // (a host may scan too)
+    if (g_solo) { usleep(300000); return RES_OK; }   // (nobody else to find; a real scan's time, as the game scans again at once)
     int s = socket(AF_INET, SOCK_DGRAM, 0), one = 1; if (s < 0) return RES_FAIL;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT_BEACON), .sin_addr.s_addr = htonl(INADDR_ANY) };
@@ -382,5 +421,35 @@ HLE_FORCE("_ZN2nn3ldn16GetNetworkConfigEPNS0_13NetworkConfigE", "local wireless:
     if (g_state != ST_AP_CREATED && g_state != ST_CONNECTED) return RES_FAIL;
     memset(o, 0, 0x20); memcpy(o, g_ni, 0x10); memcpy(o + 0x10, g_ni + 0x48, 2); o[0x12] = g_ni[LDN + 0x16]; memcpy(o + 0x14, g_ni + NODES + 0x2e, 2); return RES_OK; }
 
-// For nifm's local mode (hle_offline.c): local play is enabled (the menu's Local play or an online room)
-int dm_ldn_wanted(void) { const char *on = getenv("DM_LDN"), *room = getenv("DM_RELAY_ROOM"); return (on && !strcmp(on, "1")) || (room && *room); }
+// One-tap den reroll (the in-game menu's "Reroll den", − and R together on a controller): in a solo lobby (Invite Others at a Max Raid Den), the game's clock a day on
+//   (hle_time.c), then out of the lobby as a player would: B, A on the "quit?" prompt; the lobby's end is watched here (the game destroys the network), so a prompt whose
+//   cursor sat on No is seen and taken again with Up. Then A at the den, which shows its new Pokémon. Outside a solo lobby nothing happens
+int dm_ldn_solo_lobby(void) { return g_solo && g_state == ST_AP_CREATED; }
+int64_t dm_rtc_advance_days(int32_t days);   // hle_time.c
+void front_rtc_offset_saved(int64_t off) __attribute__((weak));   // android_main.c: the offset into the settings, for the next start
+static _Atomic int g_reroll_busy;
+static int lobby_closed_within(int ms) { for (int t = 0; t < ms; t += 50) { if (!dm_ldn_solo_lobby()) return 1; usleep(50000); } return !dm_ldn_solo_lobby(); }
+static void tap(uint64_t b) { dm_input_press_frames(b, 150000000ull, 4); }
+static void *reroll_main(void *p) {
+    usleep((useconds_t)(intptr_t)p * 1000);   // (the menu closing first)
+    if (!dm_ldn_solo_lobby()) { LOG("[den] reroll: not in a solo den lobby, nothing done"); goto out; }
+    int64_t off = dm_rtc_advance_days(1); if (front_rtc_offset_saved) front_rtc_offset_saved(off);
+    tap(DM_BTN_B);
+    if (!lobby_closed_within(1200)) { tap(DM_BTN_A); }
+    if (!lobby_closed_within(4000)) {   // (the prompt's cursor on No: back to the lobby; again, Up to Yes)
+        LOG("[den] reroll: still in the lobby, the prompt again with Yes"); tap(DM_BTN_B); usleep(700000); tap(DM_BTN_UP); usleep(300000); tap(DM_BTN_A);
+        if (!lobby_closed_within(4000)) { LOG("[den] reroll: the lobby stayed open; the clock is on a day, quit with B"); goto out; } }
+    LOG("[den] reroll: lobby left, game clock +%lld d; the den again", (long long)(off / 86400));
+    usleep(2500000); tap(DM_BTN_A);
+out:
+    atomic_store(&g_reroll_busy, 0); return NULL;
+}
+int dm_den_reroll(int delay_ms) {
+    if (!dm_ldn_solo_lobby()) return 0;
+    int z = 0; if (!atomic_compare_exchange_strong(&g_reroll_busy, &z, 1)) return 1;
+    pthread_t t; if (pthread_create(&t, NULL, reroll_main, (void *)(intptr_t)delay_ms)) { atomic_store(&g_reroll_busy, 0); return 0; }
+    pthread_detach(t); return 1;
+}
+
+// For nifm's local mode (hle_offline.c): local play is enabled (the menu's Local play, solo, or an online room)
+int dm_ldn_wanted(void) { const char *room = getenv("DM_RELAY_ROOM"); return ldn_mode() != 0 || (room && *room); }

@@ -429,6 +429,13 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
         if (v) setenv("DM_SCALER_AA", v, 1); else unsetenv("DM_SCALER_AA"); }   // nvn_vk.c scale_draw, nr_scale.c (the menu's Sharpness slider: 0 to 2)
     else if (!strcmp(k, "DM_STEADY")) { extern volatile int dm_steady; dm_steady = v && (!strcmp(v, "on") || !strcmp(v, "1"));   // nvn_vk.c / nr_scale.c steady_on (☰ → Display → Steady picture)
         if (v) setenv("DM_STEADY", v, 1); else unsetenv("DM_STEADY"); }
+    else if (!strcmp(k, "DM_LDN")) {
+        extern void dm_ldn_set_mode(const char *) __attribute__((weak));
+        if (&dm_ldn_set_mode) dm_ldn_set_mode(v); else now = 0;
+    }
+    else if (!strcmp(k, "DM_LDN_PEERS")) { extern void dm_ldn_set_peers(const char *) __attribute__((weak)); if (dm_ldn_set_peers) dm_ldn_set_peers(v); else now = 0; }   // hle_zald.c: friends' addresses and the online room's bridge
+    else if (!strcmp(k, "DM_LDN_MODS")) { extern void dm_ldn_set_mods(const char *) __attribute__((weak)); if (dm_ldn_set_mods) dm_ldn_set_mods(v); else now = 0; }   // (this start's mods and cheats as one value: Together.java)
+    else if (!strcmp(k, "DM_LDN_ROOM")) { extern void dm_ldn_set_room(int) __attribute__((weak)); if (dm_ldn_set_room) dm_ldn_set_room(v && atoi(v) > 0); else now = 0; }   // (this session only: OnlineBridge joined / left a room)
     else if (!strcmp(k, "DM_CHEATS")) { void dm_cheats_reload(void); dm_cheats_reload(); }   // the menu changed the cheat files or their switches: read again, applied at once
     else if (!strcmp(k, "DM_PAD_LAYOUT") || !strcmp(k, "DM_PAD_MAPPING")) {
         pthread_mutex_lock(&g_padset_mu);
@@ -448,6 +455,10 @@ JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeSetting(JNIEnv *env,
     (*env)->ReleaseStringUTFChars(env, jk, k); (*env)->ReleaseStringUTFChars(env, jv, v0);
     return now ? JNI_TRUE : JNI_FALSE;
 }
+size_t dm_ldn_room(char *out, size_t cap) __attribute__((weak)); int dm_ldn_kick(int node) __attribute__((weak));   // hle_zald.c: the menu's Play together page
+JNIEXPORT jbyteArray JNICALL Java_com_nxnative_GameMenu_nativeRoom(JNIEnv *env, jclass c) { (void)c; char b[2048]; size_t n = dm_ldn_room ? dm_ldn_room(b, sizeof b) : 0;
+    jbyteArray r = (*env)->NewByteArray(env, (jsize)n); if (r && n) (*env)->SetByteArrayRegion(env, r, 0, (jsize)n, (const jbyte *)b); return r; }
+JNIEXPORT jboolean JNICALL Java_com_nxnative_GameMenu_nativeKick(JNIEnv *env, jclass c, jint node) { (void)env; (void)c; return dm_ldn_kick && dm_ldn_kick(node) ? JNI_TRUE : JNI_FALSE; }
 JNIEXPORT void JNICALL Java_com_nxnative_GameMenu_nativeEditTouch(JNIEnv *env, jclass c) { (void)env; (void)c; touch_ui_edit(); }   // "Move the touch controls"
 // the menu's Touch test (GameMenu.java touchTest): the controls as laid out now, and what a finger at (x, y) would hold (touch_ui.c; read only)
 int touch_ui_probe(char *out, int n); const char *touch_ui_target_name(float x, float y);

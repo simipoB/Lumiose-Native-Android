@@ -22,7 +22,7 @@ import { DurableObject } from "cloudflare:workers";
 
 const MAX_PLAYERS = 8, GRACE_MS = 30000, EMPTY_ROOM_MS = 10 * 60000, LOBBY_REFRESH_MS = 5 * 60000, LOBBY_STALE_MS = 12 * 60000;
 const MAX_DATAGRAM = 1600, BROADCAST = 0xFFFFFFFF, ZALD = [0x5A, 0x41, 0x4C, 0x44];   // ("ZALD" as the little-endian u32 0x444C415A lies in memory)
-const RATE_MSGS = 400, RATE_BYTES = 400000;   // per player and second: the game's busiest traffic (a 4-player raid's host) stays far under it; a flood is dropped
+const RATE_MSGS = 1500, RATE_BYTES = 1500000;   // per player and second: a raid's host passes on every other player's traffic (4 players at 60 packets a second: 540); a flood is dropped
 const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // (no 0 / O, 1 / I: read out over a call)
 
 const json = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json", "access-control-allow-origin": "*" } });

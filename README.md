@@ -61,7 +61,7 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 | | Frame rate | Auto, 30, 60 (experimental), Dynamic (stays at 30 in this game) |
 | | Textures | Auto, Full, Half |
 | Controls | | Button layout, remapping, rumble, camera sensitivity, touch camera (drag or stick), fixed or floating sticks, L3 / R3, ZL / ZR, vibrate on press, touch control size, opacity and position |
-| Online | | Local play (Off, On), a friend's VPN address and online play in rooms on a room server (see [Local play](#local-play)) |
+| Online | | Play together (make a room, invite friends, messages), local play (Auto, Off), a friend's VPN address and online play in rooms on a room server (see [Local play](#local-play)) |
 | System | | Game clock, graphics driver, language, pause or keep playing in the background, Quit, Restart, calibration, bug reports |
 
 **Graphics driver** (☰ → System → Graphics driver): the phone's own driver is the default and the safest choice. A driver package is optional, for speed or for a drawing problem on your phone:
@@ -77,14 +77,14 @@ Choose the package's `.zip` in that menu; the app ships and downloads none. A pa
 
 Link Play (link trades and private battles) works as on a Switch, with:
 
-- **Phones on the same Wi-Fi:** turn on ☰ → Online → **Local play** on each phone, then use the game's own local play menus. The phones find each other by themselves.
-- **Friends anywhere, over a VPN (free, no server):** install a VPN app such as [Tailscale](https://tailscale.com) on each phone and sign in to the same network (the free plan is enough). In ☰ → Online → **Play with friends over a VPN**, enter your friend's address as the VPN app shows it (like `100.101.102.103`); they enter yours. Restart the game, then play as on the same Wi-Fi.
+- **Phones on the same Wi-Fi:** use the game's own **Link Play → Nearby Players** on each phone. The phones find each other by themselves; nothing needs switching on (☰ → Online → **Local play** can switch it off).
+- **Friends anywhere, over a VPN (free, no server):** install a VPN app such as [Tailscale](https://tailscale.com) on each phone and sign in to the same network (the free plan is enough). In ☰ → Online → **Play with friends over a VPN**, enter your friend's address as the VPN app shows it (like `100.101.102.103`); they enter yours. Then play as on the same Wi-Fi.
 - **With [ZA Recomp](https://github.com/Hexveil404/PokeZ-ARecomp) on PC:** Lumiose Native speaks ZA Recomp's local-wireless protocol, so phones and PCs running Pokémon Legends: Z-A 2.0.2 link up. On the same Wi-Fi, **Link Play → Nearby Players** finds each other. Over a VPN, enter the PC's VPN address on the phone; nothing needs setting on the PC. ZA Recomp's connection codes (F1 → Online) are not supported here: use a VPN instead, and don't open F1 → Online in that session on the PC (it then only accepts players whose code was pasted). Online play rooms (below) are for phones only: ZA Recomp has no way into them, so play with a PC over a VPN.
-- **Players anywhere, online (free):** in ☰ → Online → **Online play**, enter a room server's address and restart the game once. Then **Find rooms** lists the open rooms for this game, or **Make a room** (with a password if you like) and give your friends its code. In a room, use the game's own local link options: the others in the room are the players nearby. Works on mobile data too. Anyone can host the server for free on Cloudflare in about 5 minutes ([how](dm/server/cloudflare/README.md)), or on a PC ([dm/server](dm/server/README.md)).
+- **Players anywhere, online (free):** in ☰ → Online → **Play together**, tap **Make a room** and send your friends the invitation; they enter its code under **Join with a code**. In the room, everyone opens **Link Play → Nearby Players**: the others in the room are the players nearby. It uses the project's free room server unless you set your own; **Find rooms** lists the open rooms for this game. Works on mobile data too. Anyone can host the server for free on Cloudflare in about 5 minutes ([how](dm/server/cloudflare/README.md)), or on a PC ([dm/server](dm/server/README.md)).
 
 Good to know:
 
-- Everyone needs the same game version, and the same app version (versions from 12-17 on use a new local play protocol and don't see older ones).
+- Everyone needs the same game version, and best the same app version (versions from 12-17 on use a new local play protocol and don't see older ones).
 - Mods and cheats stay on in local play if you have them on: it's up to you. Play with the same mods as the others (or none): different game data can desync or crash a link battle, trade or raid.
 - Local play uses Wi-Fi or the VPN, never mobile data on its own. Online play works on any connection.
 - Anyone on the same Wi-Fi or VPN network can see your game's room, as a Switch nearby could; the game's own link codes and passwords decide who joins. A listed online room can be joined by anyone using the same server: give it a password, or make it **Code only**, to keep it to your friends. Play with people you know: their game sends data that yours reads.
