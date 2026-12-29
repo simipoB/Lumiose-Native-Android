@@ -1,8 +1,10 @@
 // The game's own functions with ours around them (dt.h is the tool; loader.c wraps() calls this after every other patch)
 //   Legends: Z-A 2.0.2: one automatic resolution instead of two, the game's and the renderer's (za_res.c; DM_ZA_RES=0: both, each for itself, as before)
+//   Legends: Z-A 2.0.2: a finger's drag turns the cameras directly (za_look.c; DM_TOUCH_LOOK=0: through the stick as before; DM_LOOK_TURN, DM_LOOK_HEIGHT as in arc_look.c)
 #if defined(__ANDROID__) && defined(__aarch64__)
 #include "dm.h"
 #include "dt.h"
+#include "za_look.h"
 #include "za_res.h"
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +35,26 @@ static int za_res(uint8_t *base, uint64_t text_end, dt_area *a, int (*ok)(uint64
     if (dt_replace(a, base + STEP, (void *)za_res_step, &orig)) { LOG("[RED] DM_ZA_RES: not in: the game's own automatic resolution stays"); return 0; }
     g_zr_orig = (void (*)(uint8_t *, void *))orig; LOG("DM_ZA_RES: one automatic resolution: the game's levels, judged by ours; the renderer's stands aside meanwhile (0 in env.txt: both)"); return 1;
 }
+// ---------- Z-A: the finger turns the cameras (za_look.c)
+void dm_look_on(void); void dm_look_take(float *, float *); void dm_look_seen(int);
+static float look_env(const char *k, float d, float lo, float hi) { const char *e = getenv(k); float v = e ? strtof(e, NULL) : d; return v >= lo && v <= hi ? v : d; }
+static int za_look(uint8_t *base, uint64_t text_end, dt_area *a, int (*ok)(uint64_t off, uint32_t bytes)) {
+    const char *e = getenv("DM_TOUCH_LOOK"); if (e && !strcmp(e, "0")) return 0;
+    enum { RECORD = 0xc7da0 }; static const uint32_t rec[4] = { 0xd10103ffu, 0xa9017bfdu, 0xf90013f5u, 0xa9034ff4u };
+    static const struct { uint32_t off, w[4]; void *ours; } W[3] = { { 0xd36c74, { 0xd104c3ffu, 0xa90e7bfdu, 0xf9007bfcu, 0xa9105ff8u }, (void *)zl_input },
+        { 0x370e20, { 0xd10703ffu, 0x6d143befu, 0xf900cbfcu, 0x6d1533edu }, (void *)zl_orbit }, { 0xdf69c0, { 0xd10783ffu, 0x6d143befu, 0x6d1533edu, 0x6d162bebu }, (void *)zl_target } };
+    int good = RECORD + 16 <= text_end && !memcmp(base + RECORD, rec, 16); for (int i = 0; i < 3; i++) good = good && W[i].off + 16 <= text_end && !memcmp(base + W[i].off, W[i].w, 16) && ok(W[i].off, 16);
+    if (!good) { LOG("[RED] direct touch look: the camera code differs: through the stick"); return 0; }
+    if (!a->p && !dt_open(a, base, text_end)) { LOG("[RED] wraps: no room near the game's code"); return 0; }
+    // (ours call the game's own through g: it starts as three that never run, the game has no thread here yet. A place that fails leaves the others as plain calls)
+    static void *orig[3]; int n = 0; for (; n < 3; n++) if (dt_replace(a, base + W[n].off, W[n].ours, &orig[n])) break;
+    zl_init(&(zl_game){ .input = (zl_step)orig[0], .orbit = (zl_step)orig[1], .target = (zl_step)orig[2], .record = (uint8_t *(*)(uint8_t *))(void *)(base + RECORD), .take = dm_look_take, .seen = dm_look_seen,
+        .turn = look_env("DM_LOOK_TURN", 1.75f, 0.1f, 10.0f), .height = look_env("DM_LOOK_HEIGHT", 0.9f, 0.05f, 5.0f) });
+    if (n < 3) { LOG("[RED] direct touch look: only %d of 3 places: through the stick", n); return n; }
+    dm_look_on(); LOG("direct touch look for Legends: Z-A 2.0.2: the camera around the player and the one on a target take the finger's movement"); return n;
+}
+
 int dm_wraps(uint8_t *base, uint64_t text_end, dt_area *a, int game, int (*ok)(uint64_t off, uint32_t bytes)) {
-    enum { ZA = 4 }; return game == ZA ? za_res(base, text_end, a, ok) : 0;
+    enum { ZA = 4 }; return game == ZA ? za_res(base, text_end, a, ok) + za_look(base, text_end, a, ok) : 0;
 }
 #endif

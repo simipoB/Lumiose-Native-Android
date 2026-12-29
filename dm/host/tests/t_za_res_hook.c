@@ -17,7 +17,8 @@ int main(int argc, char **argv) {
     enum { LEN = 0x6200000, TEXT = 0x3160000 }; (void)argc; dt_area a = { 0 }; FILE *f = fopen(argv[1], "rb"); B = dt_map(&a, LEN); if (!B || !f) return 2;
     if (fread(B, 1, LEN, f) < TEXT) return 2;
     static uint8_t was[TEXT]; memcpy(was, B, TEXT); ck(!dm_wraps(B, TEXT, &a, 4, no) && !memcmp(was, B, TEXT), "a place another patch holds: refused, nothing changed");
-    ck(dm_wraps(B, TEXT, &a, 4, yes) == 1, "in"); int diff = 0; for (int i = 0; i < TEXT; i += 4) diff += memcmp(was + i, B + i, 4) != 0; ck(diff == 1 && memcmp(was + 0x112e74, B + 0x112e74, 4), "one word of the game changed, the function's first"); ck(dt_seal(&a), "sealed");
+    ck(dm_wraps(B, TEXT, &a, 4, yes) == 4, "in: the resolution and three of the cameras'"); int diff = 0, first = 0; for (int i = 0; i < TEXT; i += 4) diff += memcmp(was + i, B + i, 4) != 0;
+    static const unsigned W[4] = { 0x112e74, 0xd36c74, 0x370e20, 0xdf69c0 }; for (int i = 0; i < 4; i++) first += memcmp(was + W[i], B + W[i], 4) != 0; ck(diff == 4 && first == 4, "four words of the game changed, the first of each function"); ck(dt_seal(&a), "sealed");
     static uint8_t tm[0x200], vs[0x200], rn[0x100], ring[0x1000], c[0x100], dt[64]; static void *vt[16], *vt2[8]; uint64_t v = 16666667;
     at(0x3f7fa18, tm); *(void **)(tm + 0x70) = vs; at(0x3f7fa10, rn); *(void **)(rn + 0x30) = vt; vt[8] = (void *)f_get; *(void **)set_ = vt2; vt2[2] = (void *)f_set; memcpy(vs + 0x118, &v, 8); v = 33333; memcpy(dt + 8, &v, 8);
     uint32_t j[2] = { 0x58000050u, 0xd61f0200u }; void *fn = (void *)f_set; memcpy(B + 0x141c48, j, 8); memcpy(B + 0x141c50, &fn, 8);

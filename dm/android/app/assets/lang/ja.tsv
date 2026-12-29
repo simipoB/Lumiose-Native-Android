@@ -930,3 +930,18 @@ Recording 10 seconds in a moment: keep playing where the problem shows.	まも�
 The recording stopped early: %s	記録が途中で止まりました：%s
 BUG CAPTURE button	BUG CAPTUREボタン
 On: at the top right of the game, one tap records a bug	オン: ゲームの右上に表示、タップすると不具合を記録
+Auto: on when you open Link Play. Trades and link battles with phones on the same Wi-Fi.	自動：ゲーム内の通信プレイを開くとオンになります。同じWi-Fiのスマホと交換や通信対戦ができます。
+Hold only	長押しのみ
+Hold only: as on the console	長押しのみ：本体と同じ操作
+Look: drag anywhere and the view turns with your finger, exactly as far as it moves. With ZL held a drag changes the target	ルック：どこでもドラッグすると、指が動いた分だけ視点が回ります。ZLを押している間のドラッグは対象の切り替えです
+Move taps	わざのタップ
+Off: moves with ZL and A B X Y only	オフ：わざはZLとA B X Yだけで出します
+Off: the menus are used with the stick and the buttons	オフ：メニューはスティックとボタンで操作します
+On: L3 crouches, R3 starts Mega Evolution	オン：L3でしゃがむ、R3でメガシンカ
+On: a battle's moves are their own buttons: tap a move's name. While ZL is held, A B X Y make room for them	オン：バトルのわざがそのままボタンになります。わざの名前をタップしてください。ZLを押している間、A B X Yは表示されません
+On: in the menus a tap chooses what is under your finger, and a tap on a message goes on	オン：メニューでは指の下の項目を選び、メッセージはタップで進みます
+On: while you walk around, a tap on the right side presses A (talk, pick up)	オン：移動中に画面の右側をタップするとAボタン（話す・拾う）
+Tap or hold	タップまたは長押し
+Tap or hold: a tap keeps the camera on the target until you tap ZL again, so your thumb is free for the moves	タップまたは長押し：タップするともう一度ZLをタップするまで注目が続き、親指でわざを選べます
+Tap to talk	タップで話す
+ZL button	ZLボタン

@@ -849,3 +849,18 @@ Recording 10 seconds in a moment: keep playing where the problem shows.	곧 10�
 The recording stopped early: %s	기록이 일찍 멈췄습니다: %s
 BUG CAPTURE button	BUG CAPTURE 버튼
 On: at the top right of the game, one tap records a bug	켬: 게임 오른쪽 위에 표시, 한 번 누르면 버그를 기록
+Auto: on when you open Link Play. Trades and link battles with phones on the same Wi-Fi.	자동: 게임의 통신 플레이를 열면 켜져요. 같은 Wi-Fi에 있는 휴대폰과 교환하고 통신 배틀을 할 수 있어요.
+Hold only	누르고 있기만
+Hold only: as on the console	누르고 있기만: 본체와 동일
+Look: drag anywhere and the view turns with your finger, exactly as far as it moves. With ZL held a drag changes the target	시점: 아무 곳이나 드래그하면 손가락이 움직인 만큼 시점이 돕니다. ZL을 누른 채 드래그하면 대상이 바뀝니다
+Move taps	기술 탭
+Off: moves with ZL and A B X Y only	끔: 기술은 ZL과 A B X Y로만 써요
+Off: the menus are used with the stick and the buttons	끔: 메뉴는 스틱과 버튼으로 조작해요
+On: L3 crouches, R3 starts Mega Evolution	켬: L3은 웅크리기, R3은 메가진화
+On: a battle's moves are their own buttons: tap a move's name. While ZL is held, A B X Y make room for them	켬: 배틀의 기술이 그대로 버튼이 돼요. 기술 이름을 탭하세요. ZL을 누르는 동안 A B X Y는 자리를 비켜요
+On: in the menus a tap chooses what is under your finger, and a tap on a message goes on	켬: 메뉴에서 탭하면 손가락 아래의 항목을 고르고, 메시지를 탭하면 다음으로 넘어가요
+On: while you walk around, a tap on the right side presses A (talk, pick up)	켬: 이동 중 오른쪽을 탭하면 A 버튼(대화, 줍기)
+Tap or hold	탭 또는 길게 누르기
+Tap or hold: a tap keeps the camera on the target until you tap ZL again, so your thumb is free for the moves	탭 또는 길게 누르기: 한 번 탭하면 ZL을 다시 탭할 때까지 카메라가 대상을 주목하여 엄지로 기술을 고를 수 있습니다
+Tap to talk	탭하여 대화
+ZL button	ZL 버튼

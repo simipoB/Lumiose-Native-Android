@@ -60,9 +60,9 @@ $(OUT)/dmhost: $(OBJ) $(OUT)/libvpx.a
 $(GAME_H): $(wildcard ../games/*/game.tsv) $(wildcard ../games/*/dmsh_chain.h) ../games/game.py   # (every profile: the header lists the games one engine runs, DM_GAME_FAMILY; dmsh_chain.h too: nr_shader.c compiles the chain in, and a new chain once left the old one in the build, 12-10 Shield flat blue)
 	@mkdir -p $(dir $@); python3 ../games/game.py header $(GAME) $@
 $(OUT)/obj/%.o: ../%.c $(GAME_H) $(wildcard compat/*.h compat/*/*.h)
-	@mkdir -p $(dir $@); $(CC) $(CFLAGS) -c $< -o $@
+	@mkdir -p $(dir $@); $(CC) -MMD -MP $(CFLAGS) -c $< -o $@
 $(OUT)/obj/android/%.o: %.c $(GAME_H) $(wildcard compat/*.h compat/*/*.h)
-	@mkdir -p $(dir $@); $(CC) $(CFLAGS) -c $< -o $@
+	@mkdir -p $(dir $@); $(CC) -MMD -MP $(CFLAGS) -c $< -o $@
 $(OUT)/asm/entry.S: $(HOST)/entry.S elf_asm.py
 	@mkdir -p $(dir $@); python3 elf_asm.py $< $@
 # wrapping the game's functions (dt.h): written for the NDK's assembler, no conversion; dt.c touches the game's code and the signal handler's stack: no protector, no library calls
@@ -87,13 +87,13 @@ $(OUT)/libvpx.a: $(VPX_OBJ)
 GLUE = $(NDK)/sources/android/native_app_glue
 LIBOBJ = $(filter-out $(OUT)/obj/host/main.o $(OUT)/obj/android/host/front_null.o,$(OBJ)) $(OUT)/objl/main.o $(OUT)/objl/android_main.o $(OUT)/objl/touch_ui.o $(OUT)/objl/touch_menu.o $(OUT)/objl/glue.o
 $(OUT)/objl/main.o: $(HOST)/main.c $(GAME_H)
-	@mkdir -p $(dir $@); $(CC) $(CFLAGS) -Dmain=dm_main -c $< -o $@
+	@mkdir -p $(dir $@); $(CC) -MMD -MP $(CFLAGS) -Dmain=dm_main -c $< -o $@
 $(OUT)/objl/android_main.o: app/jni/android_main.c app/jni/nr_fallback.h $(GAME_H)
-	@mkdir -p $(dir $@); $(CC) $(CFLAGS) -I$(GLUE) -c $< -o $@
+	@mkdir -p $(dir $@); $(CC) -MMD -MP $(CFLAGS) -I$(GLUE) -c $< -o $@
 $(OUT)/objl/touch_ui.o: app/jni/touch_ui.c $(GFXD)/nvn/nvn_ovl.h $(GAME_H)
-	@mkdir -p $(dir $@); $(CC) $(CFLAGS) -I$(GFXD)/nvn -c $< -o $@
+	@mkdir -p $(dir $@); $(CC) -MMD -MP $(CFLAGS) -I$(GFXD)/nvn -c $< -o $@
 $(OUT)/objl/touch_menu.o: app/jni/touch_menu.c $(GAME_H)
-	@mkdir -p $(dir $@); $(CC) $(CFLAGS) -c $< -o $@
+	@mkdir -p $(dir $@); $(CC) -MMD -MP $(CFLAGS) -c $< -o $@
 $(OUT)/objl/glue.o: $(GLUE)/android_native_app_glue.c
 	@mkdir -p $(dir $@); $(CC) -O2 -fPIC -I$(GLUE) -c $< -o $@
 # The Lossless.dll import (app/jni/lsfg_import.cpp) and the converter it uses, dxbc-spirv (C++17, no exceptions; its C++ library linked in statically)
@@ -102,11 +102,11 @@ DXS = ../third_party/dxbc-spirv
 CXXFLAGS = -std=c++17 -O2 -fPIC -fno-exceptions -fvisibility=hidden -DDXBC_SPV_ENABLE_SM5 -DDXBC_SPV_ENABLE_SPIRV -I$(DXS)
 DXS_OBJ = $(patsubst $(DXS)/%.cpp,$(OUT)/dxs/%.o,$(sort $(wildcard $(DXS)/dxbc/*.cpp $(DXS)/ir/*.cpp $(DXS)/ir/passes/*.cpp $(DXS)/spirv/*.cpp $(DXS)/util/*.cpp)))
 $(OUT)/dxs/%.o: $(DXS)/%.cpp
-	@mkdir -p $(dir $@); $(CXX) $(CXXFLAGS) -c $< -o $@
+	@mkdir -p $(dir $@); $(CXX) -MMD -MP $(CXXFLAGS) -c $< -o $@
 $(OUT)/libdxbcspv.a: $(DXS_OBJ)
 	rm -f $@; $(NDK)/toolchains/llvm/prebuilt/$(NDK_HOST)/bin/llvm-ar rcs $@ $^
 $(OUT)/objl/lsfg_import.o: app/jni/lsfg_import.cpp
-	@mkdir -p $(dir $@); $(CXX) $(CXXFLAGS) -c $< -o $@
+	@mkdir -p $(dir $@); $(CXX) -MMD -MP $(CXXFLAGS) -c $< -o $@
 LIBOBJ += $(OUT)/objl/lsfg_import.o
 # meshoptimizer's vertex cache optimizer (MIT, dm/third_party/meshoptimizer): the engine's index reordering (gfx/nvn/idx_opt.h)
 MO = ../third_party/meshoptimizer
@@ -125,3 +125,5 @@ DPROBE_SRC = probe/jni/dprobe_jni.c probe/jni/selftest.c probe/jni/probe_vk.c $(
 $(OUT)/lib/libdmprobe.so: $(DPROBE_SRC) $(wildcard probe/jni/*.h) $(GFXD)/nvn/overlay/zcopy_spv.h $(GFXD)/nvn/nvn_spv.h $(GFXD)/nvn/vk_quirks.h
 	@mkdir -p $(dir $@); $(CC) -O2 -g -fPIC -shared -Wall -Wno-unused-function -I$(GFXD)/tex -I$(GFXD)/nvn -Iprobe/jni -o $@ $(DPROBE_SRC) -ldl -llog -lm -Wl,--no-undefined -Wl,-z,max-page-size=16384
 lib: $(OUT)/lib/libdmprobe.so
+# every object follows the headers it was made from
+-include $(shell find $(OUT) -name '*.d' 2>/dev/null)

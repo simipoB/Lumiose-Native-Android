@@ -60,7 +60,7 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 | | 3D render scale | Auto, or 35–100 %. Text and menus stay sharp |
 | | Frame rate | Auto, 30, 60 (experimental), Dynamic (stays at 30 in this game) |
 | | Textures | Auto, Full, Half |
-| Controls | | Button layout, remapping, rumble, camera sensitivity, touch camera (drag or stick), fixed or floating sticks, L3 / R3, ZL / ZR, vibrate on press, touch control size, opacity and position |
+| Controls | | Button layout, remapping, rumble, camera, aiming and gyro sensitivity, inverted camera, touch camera (look, drag or stick), taps on menus, moves and people, ZL by tap or hold, fixed or floating sticks, right stick, L3 / R3, ZL / ZR, vibrate on press, touch control size, opacity and position |
 | Online | | Play together (make a room, invite friends, messages), local play (Auto, Off), a friend's VPN address and online play in rooms on a room server (see [Local play](#local-play)) |
 | System | | Game clock, graphics driver, language, pause or keep playing in the background, Quit, Restart, calibration, bug reports |
 
@@ -72,6 +72,18 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 - **PowerVR:** no packages exist yet; the phone's own driver only.
 
 Choose the package's `.zip` in that menu; the app ships and downloads none. A package made for another GPU is refused. If a package does not load, fails the driver check, or closes the game twice while it starts, the app goes back to the phone's own driver by itself and the menu says why. Choosing the package again tries it again.
+
+## Touch controls
+
+The Switch's buttons are on the screen, and these work with a finger too. Each can be changed in ☰ → Controls.
+
+- **Camera:** drag anywhere on the right half; the view turns exactly as far as your finger moves.
+- **Throw a ball:** tap **ZR** to focus on the Pokémon in front of you and throw. To aim yourself, hold **ZR** and let go: the ball stays ready, drag on the right side to aim and lift your finger to throw. **B** puts the ball away.
+- **Battle:** tap a move's name to use it. Tap **ZL** to keep the camera on the target, tap it again to let go.
+- **Menus and messages:** tap what you want to choose; tap to go on in a message.
+- **Walking:** tap the right side to talk or pick up, push the stick past its ring to dash. **L3** crouches, **R3** starts Mega Evolution.
+
+A controller works as before and hides the touch buttons.
 
 ## Local play
 

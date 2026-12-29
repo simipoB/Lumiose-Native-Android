@@ -1012,6 +1012,30 @@ static void galar_ui_hook(void) {
         LOG("%s: touch: nn::ui2d::Layout::Draw goes through the host (%s): the menus' panes come from what the game draws", m->name, gi == 1 ? "Shield 1.3.2" : "Sword 1.3.2");
         return; }
 }
+// Taps in Legends: Z-A 2.0.2's menus and on its moves (za_tap.c): its two kinds of list step once a frame through slot 24 of their tables, layouts are drawn through slot 14 of two; those point at ours.
+//   Every slot, and the two functions ours call, are checked first; one that differs leaves all as they are. DM_TOUCH_UI_HOOK=0: not in
+#include <sys/uio.h>
+#include "za_tap.h"
+extern void dm_input_press_frames(uint64_t btn, uint64_t ns, unsigned frames) __attribute__((weak));
+static void za_tap_a(void) { if (dm_input_press_frames) dm_input_press_frames(1u, 90000000ull, 2); }   // DM_BTN_A
+static uint64_t za_tap_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static int za_tap_read(const void *from, void *to, int n) { struct iovec l = { to, (size_t)n }, r = { (void *)(uintptr_t)from, (size_t)n }; return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == n; }
+static void za_ui_hook(void) {
+    const char *e = getenv("DM_TOUCH_UI_HOOK"); if (e && !strcmp(e, "0")) return;
+    for (int i = 0; i < g_nmod; i++) { module_t *m = &g_mod[i]; if (strcmp(m->name, "main") || strncasecmp(m->build_id, "b1f12fd919eae86ab8a978317677e64b", 32)) continue;
+        enum { GRID = 0xfaed70, LIST = 0xfc4c80, DRAW = 0x2634720, VIEW = 0xfb4dd0, PANE = 0x195bc, SCISSOR = 0x3c94650, BOUNDING = 0x3c92ea0 };
+        static const struct { uint32_t slot, fn; void *ours; } S[8] = { { 0x3bd07e8 + 24 * 8, GRID, (void *)zt_grid }, { 0x3bd0e60 + 24 * 8, GRID, (void *)zt_grid }, { 0x3bd1e00 + 24 * 8, LIST, (void *)zt_list },
+            { 0x3c93228, DRAW, (void *)zt_draw }, { 0x3c938b8, DRAW, (void *)zt_draw }, { 0x3bd07e8 + 18 * 8, 0xfaf5c0, NULL }, { 0x3bd0e60 + 18 * 8, 0xfaf5c0, NULL }, { 0x3bd1e00 + 18 * 8, 0xfc5ee0, NULL } };
+        static const uint32_t view[4] = { 0xd10143ffu, 0xa9037bfdu, 0xf90023f3u, 0x9100c3fdu }, pane[2] = { 0xf940bc00u, 0x143fe318u };
+        int good = memcmp(m->base + VIEW, view, 16) == 0 && memcmp(m->base + PANE, pane, 8) == 0;
+        for (int k = 0; k < 8; k++) { uint64_t v; memcpy(&v, m->base + S[k].slot, 8); if (v != (uint64_t)(uintptr_t)(m->base + S[k].fn)) { good = 0; LOG("[RED] %s: taps: table entry %#x holds %#llx", m->name, S[k].slot, (unsigned long long)v); } }
+        if (!good) { LOG("[RED] %s: taps on menus and moves are not in: the game's tables differ", m->name); return; }
+        zt_init(&(zt_game){ .grid = (void (*)(uint8_t *, void *))(void *)(m->base + GRID), .list = (void (*)(uint8_t *, void *))(void *)(m->base + LIST), .draw = (void (*)(uint8_t *, void *, void *))(void *)(m->base + DRAW),
+            .view = (uint8_t *(*)(uint8_t *, const zt_key *))(void *)(m->base + VIEW), .pane = (uint8_t *(*)(uint8_t *, const zt_key *))(void *)(m->base + PANE),
+            .scissor = (uint64_t)(uintptr_t)(m->base + SCISSOR), .bounding = (uint64_t)(uintptr_t)(m->base + BOUNDING), .press = za_tap_a, .now = za_tap_now, .peek = za_tap_read });
+        for (int k = 0; k < 5; k++) memcpy(m->base + S[k].slot, &S[k].ours, 8);
+        LOG("%s: taps on menus and moves for Legends: Z-A 2.0.2 (3 kinds of list, 2 of layout)", m->name); return; }
+}
 static int words_are(module_t *m, int64_t p0, int64_t p1, const uint64_t *off, const uint32_t *orig, int n) {
     for (int i = 0; i < n; i++) { uint32_t w; if (off[i] + 4 > m->text_end) return 0; memcpy(&w, m->base + off[i], 4); if (w != orig[i] || overlaps_rewrite(m, off[i], 4, p0, p1)) return 0; }
     return 1;
@@ -1551,6 +1575,7 @@ void load_modules(const char *dir, const char **names, int n) {
     t = now_ns(); for (int i = 0; i < g_nmod; i++) relocate(&g_mod[i]); tr = now_ns() - t;
     force_check();
     galar_ui_hook();   // (the Layout vtable is relocated data: written after relocation)
+    za_ui_hook();
     { extern void gr_relocated(void) __attribute__((weak)); if (gr_relocated) gr_relocated(); }   // (the game renderer's GOT redirects: relocated data too, gr_hooks.c)
     { void recomp_init(void); recomp_init(); }   // (DM_RECOMP: the recompiled library, its functions switched in; relocated data is final now)
     { void hlecount_seal(void); hlecount_seal(); }   // DM_HLECOUNT: relocation done, seal the counting stub pages as read-only executable

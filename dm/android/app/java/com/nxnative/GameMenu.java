@@ -537,27 +537,39 @@ public final class GameMenu {
                st -> { try { return Math.max(10, Math.min(40, Math.round(Integer.parseInt(st.trim()) / 5f))); } catch (RuntimeException e) { return 20; } });
         note(a, t(a, "How fast the right stick and the touch camera turn. Lower: slower and finer. Higher: full speed with less of the stick."));
         // the touch camera's Drag / Stick (touch_ui.c cam_stick, every game; Paldea-Native-Android #26): Legends: Arceus has it in its own block below, with the lock-on note
-        if (!GameSettings.arceus(a))
+        if (!GameSettings.arceus(a) && !za(a))
             choice(a, "DM_TOUCH_CAMERA", t(a, "Touch camera"), new String[][] { { "", t(a, "Drag"), t(a, "Drag: the camera follows the finger's movement and stops when it stops") },
                 { "stick", t(a, "Stick"), t(a, "Stick: where the finger lands is the centre; hold it away to keep turning, faster the further") } });
-        if (GameSettings.arceus(a)) {   // (Legends: Arceus's own: the movement stick, the touch camera, the on-screen right stick, gyro aiming; the engine has them for every game)
+        if (GameSettings.arceus(a) || za(a)) {   // (Legends: Arceus's and Z-A's own: the movement stick, the touch camera, the on-screen right stick, gyro aiming; the engine has them for every game)
             // the left stick / movement, touch and controller alike (hle_hid.c lsens): full speed with less of the stick (Arceus-Native-Android#9: running needs a near-full push)
             slider(a, t(a, "Movement stick sensitivity"), "DM_LSTICK_SENS", 100, 200, 100, v -> v + " %");   // (drag: at 150 % full speed and running come with less of the stick)
             // the touch camera (touch_ui.c cam_pct / cam_stick, Arceus-Native-Android #28): its own speed, apart from the right stick's, and how a finger turns it
             slider(a, t(a, "Touch camera sensitivity"), "DM_TOUCH_CAM_SENS", 25, 300, 100, v -> v + " %");
-            choice(a, "DM_TOUCH_CAMERA", t(a, "Touch camera"), new String[][] { { "", t(a, "Drag"), t(a, "Drag: the camera follows the finger's movement and stops when it stops") },
+            if (za(a)) choice(a, "DM_TOUCH_CAMERA", t(a, "Touch camera"), new String[][] { { "", t(a, "Look"), t(a, "Look: drag anywhere and the view turns with your finger, exactly as far as it moves. With ZL held a drag changes the target") },
+                { "drag", t(a, "Drag"), t(a, "Drag: the camera follows the finger's movement and stops when it stops") },
+                { "stick", t(a, "Stick"), t(a, "Stick: where the finger lands is the centre; hold it away to keep turning, faster the further") } });
+            else choice(a, "DM_TOUCH_CAMERA", t(a, "Touch camera"), new String[][] { { "", t(a, "Drag"), t(a, "Drag: the camera follows the finger's movement and stops when it stops") },
                 { "stick", t(a, "Stick"), t(a, "Stick: where the finger lands is the centre; hold it away to keep turning, faster the further (hold-to-lock-on is off)") } });
-            choice(a, "DM_TOUCH_RSTICK", t(a, "Right stick on screen"), new String[][] { { "", t(a, "Show"), "" }, { "off", t(a, "Hide"), t(a, "Hide: the camera is turned with a finger only") } });
+            if (za(a)) choice(a, "DM_TOUCH_RSTICK", t(a, "Right stick on screen"), new String[][] { { "", t(a, "Hide"), t(a, "Hide: the camera is turned with a finger only") }, { "on", t(a, "Show"), "" } });   // (hidden by default there: touch_ui.c rs_off)
+            else choice(a, "DM_TOUCH_RSTICK", t(a, "Right stick on screen"), new String[][] { { "", t(a, "Show"), "" }, { "off", t(a, "Hide"), t(a, "Hide: the camera is turned with a finger only") } });
             // gyro aiming (GameActivity.gyro, hle_hid.c): the phone's gyroscope turns the camera, at the camera sensitivity above
             choice(a, "DM_GYRO", t(a, "Gyro aiming"), new String[][] { { "", t(a, "Off"), t(a, "Off: moving the phone does nothing") },
                 { "aim", t(a, "While aiming"), t(a, "While aiming (ZL held): turn and tilt the phone to aim") }, { "on", t(a, "Always"), t(a, "Always: turning the phone turns the camera") } });
+            slider(a, t(a, "Gyro sensitivity"), "DM_GYRO_SENS", 4, 80, 20, v -> (v * 5) + " %", v -> String.valueOf(v * 5),
+                   st -> { try { return Math.max(4, Math.min(80, Math.round(Integer.parseInt(st.trim()) / 5f))); } catch (RuntimeException e) { return 20; } });
+            // the camera while aiming (ZL held), on top of the camera's own speed: the finger, the stick and a controller alike (hle_hid.c dm_cam_aim_pct)
+            slider(a, t(a, "Aiming sensitivity"), "DM_AIM_SENS", 4, 40, 20, v -> (v * 5) + " %", v -> v == 20 ? "" : String.valueOf(v * 5),
+                   st -> { try { return Math.max(4, Math.min(40, Math.round(Integer.parseInt(st.trim()) / 5f))); } catch (RuntimeException e) { return 20; } });
         }
+        choice(a, "DM_INVERT_CAM", t(a, "Invert camera"), new String[][] { { "", t(a, "Off"), "" }, { "y", t(a, "Up / down"), t(a, "Up / down: push up to look down") },
+            { "x", t(a, "Left / right"), t(a, "Left / right: push left to look right") }, { "xy", t(a, "Both"), "" } });
         heading(a, t(a, "Touch controls"));
         // the sticks (touch_ui.c float_on): fixed where the layout puts them, or floating (the left one comes to the thumb; the right half drags the camera)
         choice(a, "DM_TOUCH_STICKS", t(a, "Sticks"), new String[][] { { "", t(a, "Fixed"), t(a, "Fixed: the sticks stay where they are drawn, as on Joy-Cons") },
             { "floating", t(a, "Floating"), t(a, "Floating: touch anywhere on the left half to move (the stick comes to your thumb); drag on the right half to turn the camera") } });
         // L3 / R3 (pressing the sticks, touch_ui.c): off by default, Sword and Shield hardly use them (the left stick whistles in the Wild Area)
-        choice(a, "DM_TOUCH_L3R3", t(a, "L3 / R3 buttons"), new String[][] { { "", t(a, "Off"), t(a, "Off: no L3 / R3 on screen (a controller's stick buttons still work)") },
+        if (za(a)) choice(a, "DM_TOUCH_L3R3", t(a, "L3 / R3 buttons"), new String[][] { { "", t(a, "On"), t(a, "On: L3 crouches, R3 starts Mega Evolution") }, { "off", t(a, "Off"), t(a, "Off: no L3 / R3 on screen (a controller's stick buttons still work)") } });   // (Legends: Z-A plays with them: on by default)
+        else choice(a, "DM_TOUCH_L3R3", t(a, "L3 / R3 buttons"), new String[][] { { "", t(a, "Off"), t(a, "Off: no L3 / R3 on screen (a controller's stick buttons still work)") },
                                                                              { "on", t(a, "On"), t(a, "On: L3 and R3 above the sticks (move them with Move the touch controls)") } });
         // ZL / ZR on screen (touch_ui.c zlzr_pref, Galar #356 #410): the game's default, or always shown / hidden whatever the layout editor kept. Live
         choice(a, "DM_TOUCH_ZLZR", t(a, "ZL / ZR buttons"), new String[][] { { "", t(a, "Default"), t(a, "Default: as the game uses them (shown in Legends: Arceus and Scarlet / Violet), or as you set them in Move the touch controls") },
@@ -571,13 +583,18 @@ public final class GameMenu {
         if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_GESTURES", t(a, "Touch gestures"), new String[][] {
             { "", t(a, "On"), t(a, "On: tap = A, swipe up = throw, left / right = L / R, down = X, taps on the item bubbles and on a battle's moves") },
             { "off", t(a, "Off"), t(a, "Off: the screen only turns the camera; use the buttons (a battle's moves take no taps either)") } });   // (touch_ui.c size_k: every control, the moved ones too)
+        if (za(a)) {   // (touch_ui.c ZA_MOVES)
+            choice(a, "DM_TOUCH_TAPS", t(a, "Menu taps"), new String[][] { { "", t(a, "On"), t(a, "On: in the menus a tap chooses what is under your finger, and a tap on a message goes on") }, { "off", t(a, "Off"), t(a, "Off: the menus are used with the stick and the buttons") } });
+            choice(a, "DM_TOUCH_MOVES", t(a, "Move taps"), new String[][] { { "", t(a, "On"), t(a, "On: a battle's moves are their own buttons: tap a move's name. While ZL is held, A B X Y make room for them") }, { "off", t(a, "Off"), t(a, "Off: moves with ZL and A B X Y only") } });
+            choice(a, "DM_TOUCH_GESTURES", t(a, "Tap to talk"), new String[][] { { "", t(a, "On"), t(a, "On: while you walk around, a tap on the right side presses A (talk, pick up)") }, { "off", t(a, "Off"), t(a, "Off: the screen only turns the camera") } });
+            choice(a, "DM_TOUCH_LOCK_TAP", t(a, "ZL button"), new String[][] { { "", t(a, "Tap or hold"), t(a, "Tap or hold: a tap keeps the camera on the target until you tap ZL again, so your thumb is free for the moves") }, { "off", t(a, "Hold only"), t(a, "Hold only: as on the console") } }); }
         // which of the game's menus take taps (touch_menu.c tmode): a battle's moves by default; taps on the other menus picked the wrong items
         if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_MENU", t(a, "Menu taps"), new String[][] {
             { "", t(a, "Moves only"), t(a, "Moves only: in a battle a tap picks a move; other menus take no taps") },
             { "a", t(a, "A elsewhere"), t(a, "A elsewhere: a tap on any other menu presses A (as in 1.1.14)") },
             { "all", t(a, "Every menu"), t(a, "Every menu: a tap picks what is under the finger in any menu (it can pick the wrong item)") } });
         // Legends: Arceus's own moves on the controls (touch_ui.c edge_run / ride_swipe): the buttons from the game's own help text and HUD guide table
-        if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_EDGE_RUN", t(a, "Edge-run"), new String[][] {
+        if (GameSettings.arceus(a) || za(a)) choice(a, "DM_TOUCH_EDGE_RUN", t(a, "Edge-run"), new String[][] {
             { "", t(a, "On"), t(a, "On: push the stick past its ring to dash") },
             { "off", t(a, "Off"), t(a, "Off: the stick only walks and runs") } });
         if (GameSettings.arceus(a)) choice(a, "DM_TOUCH_RIDE_SWIPE", t(a, "Ride button"), new String[][] {

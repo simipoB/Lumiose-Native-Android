@@ -849,3 +849,18 @@ Recording 10 seconds in a moment: keep playing where the problem shows.	馬上�
 The recording stopped early: %s	記錄提前停止：%s
 BUG CAPTURE button	BUG CAPTURE 按鈕
 On: at the top right of the game, one tap records a bug	開：顯示在遊戲右上角，點一下即可記錄問題
+Auto: on when you open Link Play. Trades and link battles with phones on the same Wi-Fi.	自動：開啟遊戲的連線功能時啟用。可與同一 Wi-Fi 下的手機交換和對戰。
+Hold only	僅按住
+Hold only: as on the console	僅按住：與主機相同
+Look: drag anywhere and the view turns with your finger, exactly as far as it moves. With ZL held a drag changes the target	視角：在任意位置拖曳，視角隨手指轉動，手指動多少就轉多少。按住 ZL 時拖曳會切換目標
+Move taps	點按招式
+Off: moves with ZL and A B X Y only	關：只用 ZL 和 A B X Y 使用招式
+Off: the menus are used with the stick and the buttons	關：選單用搖桿和按鈕操作
+On: L3 crouches, R3 starts Mega Evolution	開：L3 蹲下，R3 超級進化
+On: a battle's moves are their own buttons: tap a move's name. While ZL is held, A B X Y make room for them	開：對戰中的招式就是按鈕，點按招式名稱即可。按住 ZL 時，A B X Y 會讓出位置
+On: in the menus a tap chooses what is under your finger, and a tap on a message goes on	開：在選單中點按即選擇手指下的項目，點按對話框繼續
+On: while you walk around, a tap on the right side presses A (talk, pick up)	開：行走時點按右側等於按 A（對話、撿取）
+Tap or hold	點按或按住
+Tap or hold: a tap keeps the camera on the target until you tap ZL again, so your thumb is free for the moves	點按或按住：點按一次後鏡頭會一直鎖定目標，再點一次 ZL 才解除，拇指可以用來選招式
+Tap to talk	點按對話
+ZL button	ZL 鍵
