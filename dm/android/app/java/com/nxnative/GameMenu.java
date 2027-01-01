@@ -1145,7 +1145,7 @@ public final class GameMenu {
     }
     private static void onlinePlay(Activity a) {
         heading(a, t(a, "Room server and open rooms"));
-        note(a, t(a, (GameSettings.galar(a) ? "Link battles, trades and raids" : za(a) ? "Link battles and trades" : "Trades") + " with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too."));
+        note(a, GameSettings.galar(a) ? t(a, "Link battles, trades and raids with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too.") : za(a) ? t(a, "Link battles and trades with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too.") : t(a, "Trades with players anywhere, through a room server. It's free: host your own on Cloudflare in a few minutes (the project's dm/server folder explains how), or use a friend's. Works on mobile data too."));
         OnlineBridge b = OnlineBridge.get(); String srv = GameSettings.get(a, "DM_ONLINE_SERVER"); boolean up = b.port() > 0;
         { LinearLayout c = card(a);
           titleRow(a, c, srv.isEmpty() ? t(a, "No room server") : t(a, "Server: %s", srv), RESTART.contains("DM_ONLINE_SERVER") ? t(a, "Applies next start") : null);

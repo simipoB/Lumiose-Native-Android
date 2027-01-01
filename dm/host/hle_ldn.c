@@ -33,6 +33,7 @@
 
 enum { ST_NONE, ST_INIT, ST_AP, ST_AP_CREATED, ST_STATION, ST_CONNECTED, ST_ERROR };
 enum { NI_SIZE = 0x480, LDN = 0x50, NODES = LDN + 0x18, NODE = 0x40, MAXN = 8, PORT_BEACON = 11452, PORT_JOIN = 11453 };
+#include "ldn_info.h"
 static const char MAGIC[8] = "PKLDN1\0";
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -130,6 +131,11 @@ static void solo_start(const char *why) {   // (g_mu held) a lobby on this phone
 // ---------- the host side ----------
 static int send_all(int fd, const void *b, size_t n) { const uint8_t *p = b; while (n) { ssize_t w = send(fd, p, n, MSG_NOSIGNAL); if (w <= 0) return 0; p += w; n -= (size_t)w; } return 1; }
 static int recv_all(int fd, void *b, size_t n) { uint8_t *p = b; while (n) { ssize_t r = recv(fd, p, n, 0); if (r <= 0) return 0; p += r; n -= (size_t)r; } return 1; }
+// the same, but all of it within ms: a byte now and then keeps nobody waiting (the lock is held)
+static int recv_in(int fd, void *b, size_t n, int ms) {
+    uint8_t *p = b; uint64_t end = ms_now() + (uint64_t)ms;
+    while (n) { uint64_t t = ms_now(); struct pollfd pf = { fd, POLLIN, 0 }; if (t >= end || poll(&pf, 1, (int)(end - t)) <= 0) return 0; ssize_t r = recv(fd, p, n, MSG_DONTWAIT); if (r <= 0) return 0; p += r; n -= (size_t)r; }
+    return 1; }
 static void members_update_locked(void) {   // the node list to every member, the host's own event
     g_ni[LDN + 0x17] = (uint8_t)node_count(g_ni);
     if (g_relay) { uint8_t m[1 + NI_SIZE]; m[0] = 'N'; memcpy(m + 1, g_ni, NI_SIZE);
@@ -139,8 +145,8 @@ static void members_update_locked(void) {   // the node list to every member, th
     g_ni[LDN + 0x17] = (uint8_t)node_count(g_ni); ev();
 }
 static void host_accept_locked(int fd) {   // a station's join: 'J', UserName[0x21], LocalCommunicationVersion s16, PassphraseSize u16, Passphrase[0x40]
-    uint8_t j[1 + 0x21 + 2 + 2 + 0x40]; struct timeval tv = { 2, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    if (!recv_all(fd, j, sizeof j) || j[0] != 'J') { close(fd); return; }
+    uint8_t j[1 + 0x21 + 2 + 2 + 0x40]; struct timeval tv = { 2, 0 }; setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);   // (a member that never reads does not hold the host)
+    if (!recv_in(fd, j, sizeof j, 2000) || j[0] != 'J') { close(fd); return; }
     uint16_t pl; memcpy(&pl, j + 0x24, 2); uint16_t hl; memcpy(&hl, g_sec + 2, 2);
     int ok = pl == hl && !memcmp(j + 0x26, g_sec + 4, pl < 0x40 ? pl : 0x40) && !g_ni[LDN + 0x12];   // the game's passphrase; StationAcceptPolicy 0 = accept all
     int k = 1; while (ok && k < MAXN && (k < g_ni[LDN + 0x16] ? g_ni[NODES + k * NODE + 0xb] : 1)) k++;
@@ -148,7 +154,6 @@ static void host_accept_locked(int fd) {   // a station's join: 'J', UserName[0x
     struct sockaddr_in a; socklen_t al = sizeof a; getpeername(fd, (struct sockaddr *)&a, &al);
     char name[0x21]; memcpy(name, j + 1, 0x20); name[0x20] = 0; int16_t ver; memcpy(&ver, j + 0x22, 2);
     node_set(g_ni, k, ntohl(a.sin_addr.s_addr), name, ver); g_member[k] = fd;
-    tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     uint8_t acc[2] = { 'A', (uint8_t)k }; send_all(fd, acc, 2);
     LOG("[ldn] %s joined as node %d (%s)", name, k, inet_ntoa(a.sin_addr));
     members_update_locked();
@@ -218,7 +223,7 @@ static void *station_relay_main(void *p) {   // the host's node lists over the v
         int fd; pthread_mutex_lock(&g_mu); fd = g_join; int st = g_state; pthread_mutex_unlock(&g_mu); if (fd < 0 || st != ST_CONNECTED) break;
         struct pollfd pf = { fd, POLLIN, 0 }; if (poll(&pf, 1, 200) <= 0) continue;
         uint8_t m[1 + NI_SIZE]; struct sockaddr_in from; long r = relay_recvfrom(fd, m, sizeof m, MSG_DONTWAIT, &from);
-        if (r == (long)sizeof m && m[0] == 'N') { pthread_mutex_lock(&g_mu); if (g_state == ST_CONNECTED) { memcpy(g_ni, m + 1, NI_SIZE); ev(); } pthread_mutex_unlock(&g_mu); }
+        if (r == (long)sizeof m && m[0] == 'N' && from.sin_addr.s_addr == g_hostaddr.sin_addr.s_addr) { ldn_info_clean(m + 1); pthread_mutex_lock(&g_mu); if (g_state == ST_CONNECTED) { memcpy(g_ni, m + 1, NI_SIZE); ev(); } pthread_mutex_unlock(&g_mu); }
     }
     return NULL;
 }
@@ -237,6 +242,7 @@ static void *station_main(void *p) {   // the host's node list as it changes; th
         uint8_t t; int fd; pthread_mutex_lock(&g_mu); fd = g_host; pthread_mutex_unlock(&g_mu); if (fd < 0) break;
         if (!recv_all(fd, &t, 1) || t != 'N') goto lost;
         uint8_t ni[NI_SIZE]; if (!recv_all(fd, ni, NI_SIZE)) goto lost;
+        ldn_info_clean(ni);
         pthread_mutex_lock(&g_mu); if (g_state == ST_CONNECTED) { memcpy(g_ni, ni, NI_SIZE); ev(); } pthread_mutex_unlock(&g_mu);
         continue;
     lost:
@@ -361,7 +367,7 @@ static Result scan(uint8_t *out, int *count, int max, const uint8_t *filter) { i
         clock_gettime(CLOCK_MONOTONIC, &t); int left = 1000 - (int)((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000); if (left <= 0 || n >= max) break;
         struct pollfd pf = { s, POLLIN, 0 }; if (poll(&pf, 1, left) <= 0) break;
         uint8_t pkt[8 + 8 + NI_SIZE]; ssize_t r = recv(s, pkt, sizeof pkt, 0); if (r != (ssize_t)sizeof pkt || memcmp(pkt, MAGIC, 8)) continue;
-        uint64_t p; memcpy(&p, pkt + 8, 8); const uint8_t *ni = pkt + 16;
+        uint64_t p; memcpy(&p, pkt + 8, 8); ldn_info_clean(pkt + 16); const uint8_t *ni = pkt + 16;
         if (!family(p, prog) || rd32(ni + NODES) == g_ip || (filter && !passes(ni, filter))) continue;   // another game, this phone itself, or the game's filter
         int dup = 0; for (int i = 0; i < n; i++) if (!memcmp(out + i * NI_SIZE + 0x10, ni + 0x10, 16)) dup = 1;
         if (!dup) memcpy(out + (n++) * NI_SIZE, ni, NI_SIZE);
@@ -383,8 +389,9 @@ static Result join(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int 
             relay_sendto(fd, j, sizeof j, &a);
             struct pollfd pf = { fd, POLLIN, 0 }; pthread_mutex_unlock(&g_mu); int pr = poll(&pf, 1, 500); pthread_mutex_lock(&g_mu); if (pr <= 0) continue;
             uint8_t m[1 + NI_SIZE]; struct sockaddr_in from; long r = relay_recvfrom(fd, m, sizeof m, MSG_DONTWAIT, &from);
-            if (r >= 1 && m[0] == 'R') break;
-            if (r >= 2 && m[0] == 'A') node = m[1];
+            if (r < 1 || from.sin_addr.s_addr != a.sin_addr.s_addr) continue;   // (the host's word only)
+            if (m[0] == 'R') break;
+            if (r >= 2 && m[0] == 'A' && m[1] >= 1 && m[1] < MAXN) node = m[1];
         }
         if (node < 0) { LOG("[ldn] could not join %s in the room", inet_ntoa(a.sin_addr)); if (fd >= 0) close(fd); pthread_mutex_unlock(&g_mu); return RES_FAIL; }
         memcpy(g_ni, ni, NI_SIZE); g_join = fd; g_hostaddr = a; g_node = node; g_state = ST_CONNECTED; g_reason = 0; start_thread(station_relay_main); ev();
@@ -394,11 +401,11 @@ static Result join(const uint8_t *ni, const uint8_t *sc, const uint8_t *uc, int 
     int fd = socket(AF_INET, SOCK_STREAM, 0); struct timeval tv = { 3, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     uint8_t j[1 + 0x21 + 2 + 2 + 0x40] = { 'J' }; memcpy(j + 1, uc, 0x21); int16_t v = (int16_t)ver; memcpy(j + 0x22, &v, 2); memcpy(j + 0x24, sc + 2, 2); memcpy(j + 0x26, sc + 4, 0x40);
     uint8_t acc[2] = { 0, 0 };
-    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) || !send_all(fd, j, sizeof j) || !recv_all(fd, acc, 2) || acc[0] != 'A') {
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) || !send_all(fd, j, sizeof j) || !recv_in(fd, acc, 2, 3000) || acc[0] != 'A' || acc[1] < 1 || acc[1] >= MAXN) {
         LOG("[ldn] could not join %s (%s)", inet_ntoa(a.sin_addr), fd >= 0 && acc[0] == 'R' ? "refused" : strerror(errno)); if (fd >= 0) close(fd);
         pthread_mutex_unlock(&g_mu); return RES_FAIL; }
-    tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    uint8_t t; if (!recv_all(fd, &t, 1) || t != 'N' || !recv_all(fd, g_ni, NI_SIZE)) { close(fd); pthread_mutex_unlock(&g_mu); return RES_FAIL; }
+    uint8_t t; if (!recv_in(fd, &t, 1, 3000) || t != 'N' || !recv_in(fd, g_ni, NI_SIZE, 3000)) { close(fd); pthread_mutex_unlock(&g_mu); return RES_FAIL; }
+    ldn_info_clean(g_ni); tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);   // (from here on the list comes when it changes: no end to the wait)
     g_host = fd; g_node = acc[1]; g_state = ST_CONNECTED; g_reason = 0; start_thread(station_main); ev();
     LOG("[ldn] joined %s as node %d", inet_ntoa(a.sin_addr), g_node);
     pthread_mutex_unlock(&g_mu); return RES_OK;

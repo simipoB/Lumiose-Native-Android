@@ -86,7 +86,7 @@ final class OnlineBridge {
     // ---------- the loopback side: hle_zald.c's view of the room ----------
     private static final InetAddress LO = InetAddress.getLoopbackAddress();
     private Selector sel; private DatagramChannel main; private int mainPort = -1; private volatile int zaldPort;   // (local play's own port, learnt from its packets)
-    private final ConcurrentLinkedQueue<Runnable> todo = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Runnable> todo = new ConcurrentLinkedQueue<>(); private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();   // waiting: datagrams of the room in it
     private static final class Peer { int id, zaldId, ourNode; boolean ourHost; long probeAt; byte[] lastWord; DatagramChannel ch; }   // lastWord: its TP_LEAVE / TP_CLOSE said while the connection was down
     private final Map<Integer, Peer> peers = new HashMap<>();   // (the pump thread's only)
     private final Map<Integer, long[]> advSent = new HashMap<>();   // destination → {hash, time} of the last announcement passed on
@@ -178,6 +178,7 @@ final class OnlineBridge {
     // the room → local play, from the sender's own socket
     private void incoming(int from, byte[] d) {
         if (!zald(d) || from == myId) return;
+        synchronized (roster) { if (!roster.containsKey(from)) return; }   // (nobody of this room: no socket for them)
         Peer p = peers.get(from);
         if (p == null) {
             p = new Peer(); p.id = from;
@@ -242,20 +243,20 @@ final class OnlineBridge {
                 boolean hurry = s.welcomed && System.currentTimeMillis() - lostAt < GRACE_MS;
                 c = Conn.open(Url.parse(s.server), "/room/" + s.code, hurry ? 4000 : 8000); c.owner = this;
                 if (session != s) break;
-                c.text("{\"t\":\"hello\",\"v\":1,\"name\":" + q(s.name) + ",\"game\":" + q(s.game) + ",\"version\":" + q(s.version) + ",\"password\":" + q(s.password) + ",\"sid\":" + q(s.sid) + "}"); conn = c;   // (only now: the pump's keep-alive ahead of the hello made the PC server hang up)
+                c.text("{\"t\":\"hello\",\"v\":1,\"name\":" + q(s.name) + ",\"game\":" + q(s.game) + ",\"version\":" + q(s.version) + ",\"password\":" + q(s.password) + ",\"sid\":" + q(s.sid) + "}"); synchronized (here) { if (session != s) break; conn = c; }   // (only now: the pump's keep-alive ahead of the hello made the PC server hang up)
                 for (;;) {
                     Conn.Msg m = c.read();
                     if (session != s) break;
-                    if (m.op == 2) { if (m.data.length >= 16) { int from = ByteBuffer.wrap(m.data).getInt(); byte[] d = Arrays.copyOfRange(m.data, 4, m.data.length); post(() -> incoming(from, d)); } continue; }
+                    if (m.op == 2) { if (m.data.length >= 16) { int from = ByteBuffer.wrap(m.data).getInt(); byte[] d = Arrays.copyOfRange(m.data, 4, m.data.length); if (waiting.get() < 4096) { waiting.incrementAndGet(); post(() -> { waiting.decrementAndGet(); incoming(from, d); }); } } continue; }   // (more than local play takes: dropped, as on a busy network)
                     String err = event(s, new String(m.data, StandardCharsets.UTF_8));
-                    if (err != null) { log.accept("refused by room " + s.code + ": " + err); if (session == s) { session = null; inRoom.accept(false); set(State.REFUSED, err); } return; }
+                    if (err != null) { log.accept("refused by room " + s.code + ": " + err); synchronized (here) { if (session == s) { session = null; inRoom.accept(false); set(State.REFUSED, err); } } return; }
                     if (state == State.IN_ROOM) backoff = 250;
                 }
             } catch (Conn.Refused e) {   // (no such room: the server said 404)
-                log.accept("room " + s.code + ": " + e.getMessage()); if (session == s) { session = null; inRoom.accept(false); set(State.REFUSED, "gone"); } return;
+                log.accept("room " + s.code + ": " + e.getMessage()); synchronized (here) { if (session == s) { session = null; inRoom.accept(false); set(State.REFUSED, "gone"); } } return;
             } catch (IOException | RuntimeException e) {
                 if (session == s) log.accept("connection: " + e);
-            } finally { if (c != null) { if (session != s) c.closeSoon(); else c.close(); if (conn == c) conn = null; } }   // (left: the "bye" is still on its way out, the others wait 15 s for us without it)
+            } finally { if (c != null) { if (session != s) c.closeSoon(); else c.close(); synchronized (here) { if (conn == c) conn = null; } } }   // (left: the "bye" is still on its way out, the others wait 15 s for us without it)
                // (a session joined meanwhile has its own)
             if (session != s) break;
             if (state == State.IN_ROOM) lostAt = System.currentTimeMillis();
@@ -411,6 +412,7 @@ final class OnlineBridge {
                 int b0 = rd(), b1 = rd(), op = b0 & 0x0F; long n = b1 & 0x7F;
                 if (n == 126) n = rd() << 8 | rd(); else if (n == 127) { n = 0; for (int i = 0; i < 8; i++) n = n << 8 | rd(); }
                 if (n > 1 << 20) throw new IOException("message too big");
+                if (op >= 8 && n > 125) throw new IOException("bad frame");   // (RFC 6455: a ping is small, and each one is answered)
                 byte[] mask = null; if ((b1 & 0x80) != 0) { mask = new byte[4]; full(mask); }
                 byte[] d = new byte[(int) n]; full(d); if (mask != null) for (int i = 0; i < d.length; i++) d[i] ^= mask[i & 3];
                 lastRx = System.currentTimeMillis();
@@ -419,6 +421,7 @@ final class OnlineBridge {
                 if (op == 10) continue;
                 if (op == 1 || op == 2) { op0 = op; acc = new ByteArrayOutputStream(); }
                 if (acc == null) throw new IOException("bad frame");
+                if (acc.size() + d.length > 1 << 20) throw new IOException("message too big");   // (sent in pieces: the same limit for all of them together)
                 acc.write(d);
                 if ((b0 & 0x80) != 0) { Msg m = new Msg(); m.op = op0; m.data = acc.toByteArray(); return m; }
             }
@@ -473,13 +476,17 @@ final class OnlineBridge {
         for (char c : s.toCharArray()) { if (c == '"' || c == '\\') b.append('\\').append(c); else if (c < 0x20) b.append(String.format("\\u%04x", (int) c)); else b.append(c); }
         return b.append('"').toString();
     }
-    static Object json(String s) { int[] i = { 0 }; return val(s, i); }
+    static Object json(String s) { int[] i = { 0, 0 }; return val(s, i); }   // i: where we are, and how deep
     @SuppressWarnings("unchecked") static Map<String, Object> obj(Object o) { return o instanceof Map ? (Map<String, Object>) o : new HashMap<String, Object>(); }
     @SuppressWarnings("unchecked") static List<Object> list(Object o) { return o instanceof List ? (List<Object>) o : new ArrayList<Object>(); }
     static String str(Map<String, Object> m, String k) { Object o = m.get(k); return o instanceof String ? (String) o : ""; }
     static int num(Map<String, Object> m, String k) { Object o = m.get(k); return o instanceof Double ? ((Double) o).intValue() : 0; }
     private static void ws(String s, int[] i) { while (i[0] < s.length() && Character.isWhitespace(s.charAt(i[0]))) i[0]++; }
     private static Object val(String s, int[] i) {
+        if (++i[1] > 32) throw new IllegalArgumentException("json");   // (lists in lists without end: the thread's stack is not)
+        try { return val1(s, i); } finally { i[1]--; }
+    }
+    private static Object val1(String s, int[] i) {
         ws(s, i); char c = s.charAt(i[0]);
         if (c == '{') { i[0]++; Map<String, Object> m = new LinkedHashMap<>(); ws(s, i); if (s.charAt(i[0]) == '}') { i[0]++; return m; }
             for (;;) { ws(s, i); String k = (String) val(s, i); ws(s, i); if (s.charAt(i[0]++) != ':') throw new IllegalArgumentException("json"); m.put(k, val(s, i)); ws(s, i);

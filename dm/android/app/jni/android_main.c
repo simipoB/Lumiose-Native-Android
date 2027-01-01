@@ -2283,7 +2283,6 @@ static int64_t hint_target(uint64_t period_ns) {
     if (g_hint && ab < 0 && was != p + 1000 * sv) { static int said; was = p + 1000 * sv; if (said++ < 20) fprintf(stderr, "[cpu] the clocks aim at %d %% of a frame%s\n", p, sv ? " (battery saver; DM_HINT_SAVER=100: all of it, as before)" : ""); }
     return (int64_t)period_ns * p / 100;
 }
-double dm_clock_target_ms(void) { return __atomic_load_n(&g_hint, __ATOMIC_RELAXED) ? (double)__atomic_load_n(&g_hint_target, __ATOMIC_RELAXED) / 1e6 : 0; }   // (what the clocks aim at; 0: nobody asks. nr_tex.c's judge)
 static void *(*p_hint_mgr)(void); static void *(*p_hint_create)(void *, const int32_t *, size_t, int64_t);
 static int (*p_hint_target)(void *, int64_t); static int (*p_hint_report)(void *, int64_t);
 void front_frame_work(uint64_t busy_ns, uint64_t period_ns) {
