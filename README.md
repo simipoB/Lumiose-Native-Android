@@ -115,13 +115,13 @@ Full notes for each version are on the [releases page](https://github.com/simipo
 
 ## Reporting problems
 
-The project is finished, so new reports are no longer worked on. The steps below still help you find out what is wrong on your phone.
+The project is finished: every issue is closed and locked, and new ones cannot be opened. The steps below still help you, or someone helping you, find out what is wrong on your phone.
 
 Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (Adreno, Mali, Xclipse, PowerVR).
 
-**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, makes a debug report with them in `Download/`, and opens a GitHub issue with your phone, GPU and version filled in. Attach the ZIP there: GitHub cannot add it by itself. No game files or saves are included.
+**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, and makes a debug report with them in `Download/`. No game files or saves are included.
 
-If you cannot do that, open an issue by hand. Give your phone model, GPU and app version, and a debug report: ☰ → System → **Make a debug report** puts the logs and your phone's GPU and driver details into one ZIP in `Download/` (`PokemonLegendsZA-debug-report.zip`) and shows where it saved it. No game files or saves are included. **Never share game files, keys or firmware.**
+Or make only the debug report: ☰ → System → **Make a debug report** puts the logs and your phone's GPU and driver details into one ZIP in `Download/` (`PokemonLegendsZA-debug-report.zip`) and shows where it saved it. No game files or saves are included. **Never share game files, keys or firmware.**
 
 ## Support the project
 
@@ -129,7 +129,7 @@ Lumiose Native is free, and it will stay free. If you enjoy it and want to say t
 
 <a href="https://buymeacoffee.com/simipob"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="45"></a>
 
-It's never required, and every version stays free either way. A bug report with a log helps just as much: see [Reporting problems](#reporting-problems).
+It's never required, and every version stays free either way.
 
 ## Building
 
