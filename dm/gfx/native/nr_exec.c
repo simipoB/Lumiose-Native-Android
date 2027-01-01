@@ -231,6 +231,7 @@ void nr_img_overwritten(nr_img *x) { if (!x) return; nr_img_read(x); x->wr_p = 0
 int g_nr_sgsr_bind;
 void nr_exec_frame_end(void) {
     { void nr_gpu_floor_beat(void); nr_gpu_floor_beat(); }   // (DM_NR_GPU_FLOOR=1: nr_gpufloor.c, peanuts-native's clock floor)
+    nr_memory_frame();   // (the phone short of memory: nr_memory.c)
     nr_res_frame();   // (resolution scale: DM_NR_RES_SCALE=auto)
     nr_pso_evict();   // (Q_PIPE_KEEP / DM_VK_PIPE_KEEP: pipelines capped, nr_shader.c)
     g_st_fr++;   // (stores left out: each image's passes counted from 0 again)
@@ -282,6 +283,9 @@ static void outside_(int line) { g_end_line = line; pass_end_(); if (g_ncarry) c
 #define outside() outside_(__LINE__)   // (work that may not run inside a pass: copies, updates, compute; the barriers around it are nr_barrier_all)
 
 uint64_t g_nr_draws_total;   // (nr_sub_split's pacing)
+// What a present's draws are counted by (nvn_frame.c, which adds the game renderer's): where the game's own NVN commands are played here, as in the Switch 2 Edition, every present had none
+//   without it, and play that reads a lot from its files was taken for a loading screen until the reads stopped (load_detect.h)
+void nr_stats(uint64_t *passes, uint64_t *draws); void nr_stats(uint64_t *passes, uint64_t *draws) { *passes = 0; *draws = __atomic_load_n(&g_nr_draws_total, __ATOMIC_RELAXED); }
 uint64_t nr_sub_splits(void);
 void nr_exec_flush(void) { pass_end(); if (g_ncarry) carry_flush(); if (g_bar_pend && g_nr_sub) bar_full(CB()); if (getenv("DM_NR_STATS")) NLOG("submission: %llu draws, %llu skipped, %llu passes kept open, %llu parts sent early, %llu stores left out, %llu misaligned snapshots, %llu multi-draw records; sets %llu reused %llu made %llu pushed, driver blocks %llu reused %llu made, %llu state calls left out, %llu passes ended for a read of their attachment, %llu copies drawn", (unsigned long long)g_draws, (unsigned long long)g_skips, (unsigned long long)g_merged, (unsigned long long)nr_sub_splits(), (unsigned long long)g_st_skipped, (unsigned long long)g_nsnap, (unsigned long long)g_nmdi, (unsigned long long)g_dreuse, (unsigned long long)g_dnew, (unsigned long long)g_dpush, (unsigned long long)g_drvreuse, (unsigned long long)g_drvnew, (unsigned long long)g_dynskip, (unsigned long long)g_hazards, (unsigned long long)g_bd_drawn); }
 // a render target's attachment view: the texture's format (or the view's), the view's level and layers
@@ -685,6 +689,7 @@ static int res_tid(int st, const spv_res *r, const nr_how *h) {
 }
 // ---------- Resolution scale: the support buffer's render scales for a draw or dispatch (Ryujinx SupportBuffer: RenderScale[0] the render target's, then
 // fragment (or compute) textures and images at 1 + their descriptor index, vertex ones after the fragment stage's count, frag_scale_count at byte 176) ----------
+int nr_pixel_exact(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_PIXEL_EXACT"); v = !(e && !strcmp(e, "0")); NLOG("resolution scale: full-screen steps read %s", v ? "exactly the pixel they draw (DM_NR_PIXEL_EXACT=0: as before)" : "the pixel or its neighbour (DM_NR_PIXEL_EXACT=0)"); } return v; }
 static void sup_prepare(nr_prog *pr, int compute) {
     g_sup_b = VK_NULL_HANDLE; if (!nr_res_on()) return;
     float rs[73]; for (int i = 0; i < 73; i++) rs[i] = 1.0f; int any = 0;
@@ -693,7 +698,8 @@ static void sup_prepare(nr_prog *pr, int compute) {
     for (int st = compute ? 5 : 0; st < (compute ? 6 : 2); st++) { nr_shader *sh = pr->sh[st]; if (!sh) continue; int base = st == 0 ? nfrag : 0;
         for (int i = 0; i < sh->nres; i++) { int k = sh->sidx[i]; if (k < 0 || 1 + base + k >= 73) continue;
             int tid = res_tid(st, &sh->res[i], &sh->how[i]); nr_img *x = tid ? nr_tex_img(tid) : NULL;
-            if (x && x->scaled && !(g_nr_sgsr_bind && x->sgsr_ok && x->twin_img && sh->res[i].kind != SPV_RES_IMG)) { rs[1 + base + k] = nr_img_sx(x); any = 1; } } }
+            if (x && x->scaled && !(g_nr_sgsr_bind && x->sgsr_ok && x->twin_img && sh->res[i].kind != SPV_RES_IMG)) { rs[1 + base + k] = nr_img_sx(x); any = 1;
+                if (st == 1 && P.scaled && x->w == P.w && x->h == P.h && sh->res[i].kind != SPV_RES_IMG && nr_pixel_exact()) { rs[0] = nr_px_scale(P.scx); rs[1 + base + k] = -rs[0]; } } } }
     if (!any) return;
     static struct { uint64_t h; uint32_t gen; VkBuffer b; VkDeviceSize o; } c[64];
     uint64_t h = mix64(0, (uint64_t)nfrag); for (int i = 0; i < 73; i++) { uint32_t u; memcpy(&u, &rs[i], 4); if (u != 0x3f800000u) h = mix64(h, (uint64_t)u << 8 | (uint64_t)i); }

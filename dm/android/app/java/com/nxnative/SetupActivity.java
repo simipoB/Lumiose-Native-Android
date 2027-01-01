@@ -1016,18 +1016,19 @@ public final class SetupActivity extends Activity {
     private String step(String s) { java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(s); return m.find() ? T.t(this, s.replaceFirst("\\d+", "%s"), m.group()) : T.t(this, s); }
     // work before the game starts: shaders captured last time, or mods switched on or changed since their shaders were last read (GameActivity asks too)
     static boolean pendingWork(Context c, File gameDir) { return !pendingCaptures(gameDir).isEmpty() || modPluginsPending(gameDir) || modShaderState(c, gameDir) != null || texPrefillPending(gameDir); }
-    // the textures for a GPU without BC not converted yet (startTexPrefill): a game set up before this step came in gets it at its next start, as a new one does in setup
+    // the textures for a GPU without BC not converted yet (startTexPrefill): a game set up before this step came in gets it at its next start, as a new one does in setup.
+    //   Only where the engine reads them, by what it said of this GPU at its last start (TexPrefill); a pack it never reads is removed, its room given back
     static boolean texPrefillPending(File gameDir) {
         if (!new File(gameDir, "ready").exists()) return false;
-        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER : "";
+        String soc = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER : ""; File c = new File(gameDir, "texcache"); boolean pkg = !envOf(gameDir, "DM_VK_DRIVER").isEmpty();
         boolean noBcTest = "1".equals(envOf(gameDir, "DM_VK_NO_BC")) || !envOf(gameDir, "DM_NR_NO_BC").isEmpty();   // (testing the path of GPUs without BC on a Snapdragon)
-        if ("QTI".equalsIgnoreCase(soc) && !noBcTest) {   // (a Snapdragon samples BC itself: a pack left from a test or another phone's folder is never read, its room given back)
-            File c = new File(gameDir, "texcache"); new File(c, "prefill.pak").delete(); new File(c, "prefill.done").delete(); return false; }
-        if ("0".equals(envOf(gameDir, "DM_TEX_PREFILL"))) return false;
-        String was = "";
-        try (BufferedReader r = new BufferedReader(new FileReader(new File(new File(gameDir, "texcache"), "prefill.done")))) { String l = r.readLine(); if (l != null) was = l.split(" ")[0]; } catch (IOException e) { }
-        return !was.equals(TEX_PREFILL_VERSION);
+        int what = TexPrefill.decide(bcWord(gameDir), pkg, envOf(gameDir, "DM_VK_BC_TRANSCODE"), lineOf(new File(c, "prefill.done")),
+                                     TEX_PREFILL_VERSION, "QTI".equalsIgnoreCase(soc), noBcTest);
+        if (what == TexPrefill.REMOVE) { new File(c, "prefill.pak").delete(); new File(c, "prefill.done").delete(); }
+        return what == TexPrefill.CONVERT && !"0".equals(envOf(gameDir, "DM_TEX_PREFILL"));
     }
+    static String bcWord(File gameDir) { return TexPrefill.known(lineOf(new File(gameDir, "gpu_textures.txt")), !envOf(gameDir, "DM_VK_DRIVER").isEmpty()); }   // (what the engine said of BC textures here: TexPrefill)
+    private static String lineOf(File f) { try (BufferedReader r = new BufferedReader(new FileReader(f))) { String l = r.readLine(); return l == null ? "" : l; } catch (IOException e) { return ""; } }
     static final String TEX_PREFILL_VERSION = "4";   // (setup_game.py TEX_PREFILL_VERSION: a new one converts again at the next start)
     static String envOf(File gameDir, String key) {
         try (BufferedReader r = new BufferedReader(new FileReader(new File(gameDir, "env.txt")))) { String l; while ((l = r.readLine()) != null) if (l.startsWith(key + "=")) return l.substring(key.length() + 1); } catch (IOException e) { }
@@ -1096,7 +1097,7 @@ public final class SetupActivity extends Activity {
         });
     }
     // The textures converted once for a GPU without BC (setup_game.py --tex-prefill, gfx/tex/tex_prefill.c: a few minutes), for a game set up before this existed; a
-    // new setup does it itself. Not on Snapdragon (Adreno samples BC itself: the tool would only say so), not with DM_TEX_PREFILL=0, not again once tried
+    // new setup does it itself. On a Snapdragon only when the player chooses Compact (TexPrefill: most have BC textures), not with DM_TEX_PREFILL=0, not again once tried
     // (texcache/prefill.done, unless its version is older). A failure leaves the textures to be converted as they load, as before
     private void startTexPrefill() {
         if (!texPrefillPending(gameDir())) { startGame(); return; }

@@ -162,25 +162,32 @@ static struct { uint64_t tgt, last_log, n, late, sum, nsum, prev; } VG;
 // The frame interval to pace to: the one the present asked for (hle_nvn.c present_hold: whole vsyncs of the frame-step hold, so at 60 a frame the 60 fps controller
 //   holds 2 slots is paced at 33.3 ms, not left uneven at 16.7), else 1 / the target rate (live menu or DM_FPS_TARGET). DM_NR_PACE_PERIOD=0: the target rate only (before 12-02)
 static uint64_t g_want_ns;   // nr_present sets it from period_s
+static uint64_t asked_frame_ns(void) {   // the present's own period; 0: none usable, or DM_NR_PACE_PERIOD=0
+    static int use = -1; if (use < 0) { const char *e = getenv("DM_NR_PACE_PERIOD"); use = !(e && !strcmp(e, "0")); }
+    uint64_t w = g_want_ns; return use && w >= 4000000ull && w <= 100000000ull ? w : 0;
+}
 static uint64_t want_frame_ns(void) {
     static int use = -1; if (use < 0) { const char *e = getenv("DM_NR_PACE_PERIOD"); use = !(e && !strcmp(e, "0")); }
     if (use && g_want_ns >= 4000000ull && g_want_ns <= 100000000ull) return g_want_ns;
     int lf = &dm_fps_live ? __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) : 0, fps = lf ? lf : nr_fps_target();
     return 1000000000ull / (uint64_t)(fps > 0 ? fps : 30);
 }
+double nr_frame_held_ms(void) { return want_frame_ns() / 1e6; }   // (how long each frame is shown for now: 33.3 while 60 is chosen and every frame is held for two refreshes)
 // The gate's phase from what the frames did (12-08): the present thread notes each frame's fence at its gate (busy: the GPU not done when the frame is handed
 //   over, so it can miss its refresh). Every 60 presents: over 10 % busy with over 5 % of the frames shown unevenly (nr_api.c display timing) moves the grid one
 //   refresh later; a clean window (none busy, under 1 % uneven) after the hold tries one refresh earlier (less delay), and a failed try doubles the hold
 //   (20 s .. 320 s). Within the frame's interval only (at most k-1 refreshes later than the grid's start). No queue is added. DM_NR_PACE_PHASE=0: off
 static _Atomic int g_pace_shift; static uint64_t g_gate_r;   // (g_gate_r: the refresh the last gate used, for the present job)
+static _Atomic int g_phase_reset, g_phase_stop; static _Atomic uint64_t g_phase_stepped;   // (vsync_gate: the grid started again, its steps with it; no more steps later; the last step's time)
 static void pace_phase_note(int busy, uint64_t iv, uint64_t r) {
     static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_PACE_PHASE"); on = !(e && !strcmp(e, "0")); }
     if (!on || !r || iv < 2 * r) return;
     static int n, nb, net, probing; static uint64_t sh0, un0, hold_ns = 20000000000ull, hold_until;
+    if (atomic_exchange(&g_phase_reset, 0)) { n = nb = net = probing = 0; sh0 = atomic_load(&g_nr_shown_total); un0 = atomic_load(&g_nr_uneven_total); }
     n++; nb += busy; if (n < 60) return;
     uint64_t sh = atomic_load(&g_nr_shown_total), un = atomic_load(&g_nr_uneven_total), ds = sh - sh0, du = un - un0, now = mono(); sh0 = sh; un0 = un;
     int k = (int)(iv / r), bad = nb * 10 > n && du * 20 > ds, clean = nb == 0 && du * 100 <= ds;
-    if (bad && net < k - 1) { atomic_fetch_add(&g_pace_shift, 1); net++;
+    if (bad && net < k - 1 && !atomic_load(&g_phase_stop)) { atomic_fetch_add(&g_pace_shift, 1); net++; atomic_store(&g_phase_stepped, now);
         if (probing) { hold_ns = hold_ns * 2 > 320000000000ull ? 320000000000ull : hold_ns * 2; probing = 0; }
         hold_until = now + hold_ns;
         NLOG("frame pacing (vsync): %d of %d frames' GPU busy at the gate, %llu of %llu shown unevenly: the grid a refresh later (%d)", nb, n, (unsigned long long)du, (unsigned long long)ds, net); }
@@ -190,28 +197,43 @@ static void pace_phase_note(int busy, uint64_t iv, uint64_t r) {
     n = nb = 0;
 }
 // The vsync link (nr_link_active) off for the rest of the run once the gate's rescue has stood aside (12-10, S25+ Shield lobby: with the link the game thread
-//   slept to each vsync, the CPU and the GPU never overlapped, the GPU sat at 160 MHz and frames came 66.7 ms apart; DM_NR_LINK=0 there: 301 of 301 at 33.4 ms, 419 MHz)
+//   slept to each vsync, the CPU and the GPU never overlapped, the GPU sat at 160 MHz and frames came 66.7 ms apart; DM_NR_LINK=0 there: 301 of 301 at 33.4 ms, 419 MHz.
+//   12-24: the link itself asked for those 66.7 ms, 4 slots of 120 Hz taken as 60 Hz refreshes, vsync_period.h vp_link_iv; the rescue stays as the safety net)
+#include "pace_rescue.h"
+#include "vsync_period.h"
 static _Atomic int g_link_rescued;
+static uint64_t g_body_t0, g_body_ns;   // (the present now running: its start; the one before: how long it took. The render thread only)
+static pace_rescue pr = { .len = 10 * PR_S };
 static uint64_t vsync_gate(uint64_t *iv_out) {
     uint64_t now = mono(), vs = 0, r = 0;
     if (!nr_vsync_get(&vs, &r) || !r) { r = 16666667ull; vs = 0; }
-    uint64_t frame = want_frame_ns(), k = (frame + r / 2) / r; if (!k) k = 1;
+    uint64_t frame = want_frame_ns(), k = (frame + r / 16 * 9) / r; if (!k) k = 1;   // (9/16: vsync_period.h vp_due)
     // The hand-over's place in the refresh before the frame's own: eps after that vsync (Choreographer's). At 1 ms the present raced the compositor's own wake
     //   on the S25+ (Shield Route 4, gr, 60 Hz, 12-04): the present path's 'gpu' split 15.6 / 32.3 ms, about half the frames shown a refresh late, so uneven.
     //   DM_NR_PACE_GATE_US: microseconds after that vsync (kept under a refresh)
     static int64_t geps = -1; if (geps < 0) { const char *e = getenv("DM_NR_PACE_GATE_US"); geps = e && *e ? (int64_t)strtoll(e, NULL, 10) * 1000 : 1000000; if (geps < 0) geps = 0;
         NLOG("frame pacing (vsync): hand-over %.1f ms after the vsync before the frame's place", geps / 1e6); }
     uint64_t iv = k * r, eps = (uint64_t)geps + 500000ull < r ? (uint64_t)geps : r - 500000ull; *iv_out = iv; g_gate_r = r;
+    // The rate the phone gives the app moves by itself (120 Hz while touched, 60 Hz after): how often, for the log
+    { static uint64_t r0, last; static int ch; if (r0 && (r > r0 + r0 / 8 || r + r / 8 < r0)) ch++; r0 = r;
+      if (ch && now - last >= 10000000000ull) { NLOG("frame pacing (vsync): the app's vsync changed its rate %d time(s), now %.2f ms", ch, r / 1e6); ch = 0; last = now; } }
     if (k < 2) return 0;   // (the display's own rate: FIFO paces it)
     // Rescue (12-10): when the GPU can not fit the interval, the gate's hold starves it: the render thread waits for a swapchain image behind the held present,
     //   the GPU idles, the governor lowers its clock and frames grow later still. S25+ Shield, Wyndon stadium lobby, native: 150 of 150 frames late, 66.7 ms
     //   apart, the GPU at 160-222 MHz; the same scene without the gate (DM_NR_PACE=0): 30 fps, 33.2 ms p50, GPU 24 ms at 67 % busy. So: half or more of 30 frames
     //   late, the gate stands aside (present at once, FIFO paces) for 10 s, then tries again; each failed try doubles the wait (to 160 s). DM_NR_PACE_RESCUE=0: off
-    static int rescue_on = -1; static uint64_t rescue_until, rescue_len = 10000000000ull; static int rw_n, rw_late, rescue_tries;
+    //   (12-24: those 66.7 ms were also what the vsync link asked for by mistake, vp_link_iv, so how much the gate's own hold did there is not known)
+    static int rescue_on = -1;
     if (rescue_on < 0) { const char *e = getenv("DM_NR_PACE_RESCUE"); rescue_on = !(e && !strcmp(e, "0")); }
-    if (rescue_on && rescue_until) {
-        if (now < rescue_until) { VG.tgt = 0; return 0; }
-        rescue_until = 0; rw_n = rw_late = 0; NLOG("frame pacing (vsync): the grid tried again after %.0f s at once", rescue_len / 1e9); }
+    // (12-23: a screen that changes its rate ends it at once: what could not fit was measured at the other rate. S26+ Shield: the idle screen at 60 Hz took frames
+    //   slowly, the wait doubled to 160 s, and play went on unpaced after the player was back)
+    static uint64_t rescue_r; if (rescue_r && (r > rescue_r + rescue_r / 8 || r + r / 8 < rescue_r)) {
+        if (pr.until || pr.tries) NLOG("frame pacing (vsync): the screen's rate changed (%.2f -> %.2f ms): the grid again", rescue_r / 1e6, r / 1e6);
+        pr_reset(&pr); atomic_store(&g_phase_stop, 0); }
+    rescue_r = r;
+    if (rescue_on) { int again;
+        if (pr_aside(&pr, now, &again)) { VG.tgt = 0; return 0; }
+        if (again) NLOG("frame pacing (vsync): the grid tried again after %.0f s at once", pr.len / 1e9); }
     uint64_t t = VG.tgt ? VG.tgt + iv : 0;
     if (t && vs) { int64_t m = ((int64_t)(t - vs) + (int64_t)r / 2) / (int64_t)r; t = vs + (uint64_t)(m * (int64_t)r); }   // (on a vsync the display reported: no drift)
     // The lead, as the display-timing route asks (vkp_want_grid with a lead of one interval): a frame (re)starting the grid takes the place an interval after the
@@ -235,14 +257,15 @@ static uint64_t vsync_gate(uint64_t *iv_out) {
     VG.tgt = t;
     // (a late frame counts only with the GPU busy for most of the interval: a load's late frames, the game's own work with 2-6 ms of GPU, tripped it at the
     //   first area load on the S25+, 12-10)
-    if (rescue_on) { extern double nr_gpu_last_ms(void); double gms = nr_gpu_last_ms(); rw_n++; rw_late += VG.late != late0 && gms > iv / 1e6 * 0.6;
-        if (rw_n >= 30) {
-            if (rw_late * 2 >= rw_n) { if (rescue_tries++) rescue_len = rescue_len * 2 > 160000000000ull ? 160000000000ull : rescue_len * 2;
-                rescue_until = now + rescue_len; VG.tgt = 0;
-                if (!atomic_exchange(&g_link_rescued, 1)) NLOG("game pacing: the game's own clock from now on (frames could not fit the vsync link's interval: its wait idled the GPU and kept its clock low)");
-                NLOG("frame pacing (vsync): %d of %d frames late, the GPU can not fit %.1f ms: the gate stands aside for %.0f s (presents at once, FIFO paces)", rw_late, rw_n, iv / 1e6, rescue_len / 1e9); }
-            else if (rw_late == 0 && rescue_tries) { rescue_tries = 0; rescue_len = 10000000000ull; }
-            rw_n = rw_late = 0; } }
+    if (rescue_on) { extern double nr_gpu_last_ms(void); double gms = nr_gpu_last_ms();
+        double pms = g_body_t0 && now > g_body_t0 ? (now - g_body_t0) / 1e6 : 0; if (g_body_ns / 1e6 > pms) pms = g_body_ns / 1e6;   // (waiting in this present, or in the one before)
+        if (pr_frame(&pr, now, pr_counts(VG.late != late0, gms, pms, iv / 1e6))) { VG.tgt = 0;
+            atomic_store(&g_pace_shift, 0); atomic_store(&g_phase_reset, 1);
+            int heavy = pr_gpu(gms, iv / 1e6);
+            if (pr_step_blamed(now, atomic_load(&g_phase_stepped)) && !atomic_exchange(&g_phase_stop, 1)) NLOG("frame pacing (vsync): the grid is not moved later again at this screen rate (the stall came with it)");
+            // (a stall that is not the GPU's: the game keeps the vsync link, unless it comes back)
+            if ((heavy || pr.tries > 1) && !atomic_exchange(&g_link_rescued, 1)) NLOG("game pacing: the game's own clock from now on (frames could not fit the vsync link's interval: its wait idled the GPU and kept its clock low)");
+            NLOG("frame pacing (vsync): half or more of 2 s of frames late, %s %.1f ms (GPU %.1f, present %.1f ms): the gate stands aside for %.0f s (presents at once, FIFO paces)", heavy ? "the GPU can not fit" : "frames stuck behind each other at", iv / 1e6, gms, pms, pr.len / 1e9); } }
     uint64_t g = t - r + eps;
     if (VG.prev) { uint64_t d = g - VG.prev; VG.sum += d; VG.nsum++; } VG.prev = g; VG.n++;
     if (now - VG.last_log >= 10000000000ull) {
@@ -408,7 +431,7 @@ uint64_t nr_present(const tex_t *t, double period_s, const int crop[4]) {
     if (on < 0) { const char *e = getenv("DM_HINT_NATIVE"); on = !(e && !strcmp(e, "0")) && front_frame_work; }
     if (on && exit_ns && period_s > 0) { uint64_t busy = mono() - exit_ns, gw = &g_nvn_game_work_ns ? atomic_load(&g_nvn_game_work_ns) : 0;
         int wall = nvn_hint_wall && nvn_hint_wall(); front_frame_work(!wall && gw ? gw : busy > gw ? busy : gw, (uint64_t)(period_s * 1e9)); }
-    uint64_t r = present_body(t, period_s, crop); exit_ns = mono(); return r;
+    g_body_t0 = mono(); uint64_t r = present_body(t, period_s, crop); exit_ns = mono(); g_body_ns = exit_ns - g_body_t0; return r;
 }
 // No window (Android: the game in the background, which it keeps playing by default): nothing is shown, so no swapchain paces the game. Without this it ran
 //   unpaced, and Android killed it for excessive background CPU (S25+ 12-10: "excessive cpu 136360 during 300056", the save run lost). Paced to the
@@ -445,7 +468,7 @@ static void slow_note(int shown) {
     if (!last) last = t; else if (t - last >= 10000000000ull) { NLOG("window: slow screen: %llu frames in %.0f s, %llu of them not shown", (unsigned long long)n, (t - last) / 1e9, (unsigned long long)out); last = t; n = out = 0; }
 }
 static void slow_pace(void) {
-    static uint64_t was; uint64_t per = want_frame_ns(), t = mono(); if (g_unpaced) { was = t; return; }
+    static uint64_t was; uint64_t per = want_frame_ns(), t = mono();
     if (was && t > was && t - was < per / 4 * 3 && per < 1000000000ull) { struct timespec ts = { 0, (long)(was + per - t) }; nanosleep(&ts, NULL); t = mono(); }
     was = t;
 }
@@ -536,7 +559,7 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
     uint64_t sp = (timed || gate) && nshow > 1 ? g_iv / (uint64_t)nshow : 0;
     pthread_mutex_lock(&g_nr_qmu);
     nrv.vkQueueSubmit(N.q, 1, &si, W.fence[s]);
-    pthread_mutex_unlock(&g_nr_qmu);
+    pthread_mutex_unlock(&g_nr_qmu); nr_gpu_time_mark();   // (this copy waits for the screen's image: not the next frame's GPU time)
     r = VK_SUCCESS;
     for (int j = 0; j < nshow && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR); j++) {
         pjob jb = { .idx = order[j], .sem = ssem[j], .timed = timed, .pt = pt, .gate = gate ? gate + (uint64_t)j * sp : 0, .f = W.fence[s], .iv = g_iv, .r = g_gate_r };
@@ -557,8 +580,8 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
 
 // ---------- The rest of the backend API the game layer (hle_nvn.c) calls ----------
 int nr_pool_bare(const void *mem, uint64_t size, int flags);
-void nr_pool_add_ex(const void *mem, uint64_t size, int flags) { if (nr_pool_bare(mem, size, flags)) return; nr_pool_add(mem, size); }   // (every pool is GPU-visible here, but a render-target one: nr_core.c)
-void nr_pool_flags(const void *mem, int flags) { (void)mem; (void)flags; }
+void nr_pool_flags(const void *mem, int flags);   // (nr_core.c)
+void nr_pool_add_ex(const void *mem, uint64_t size, int flags) { if (nr_pool_bare(mem, size, flags)) return; nr_pool_add(mem, size); nr_pool_flags(mem, flags); }   // (every pool is GPU-visible here, but a render-target one: nr_core.c)
 void nr_alias_drop_pool(const void *pool) { (void)pool; }
 int nr_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) { (void)len; VkBuffer b; VkDeviceSize o; if (!nr_pool_buf(addr, &b, &o, NULL)) return 0; if (buf) *buf = NULL; if (off) *off = o; return 1; }
 int nr_fps_target(void) { const char *e = getenv("DM_FPS_TARGET"); return e && atoi(e) == 60 ? 60 : 30; }   // (Sword / Shield and the other games run at 30; DM_FPS_TARGET=60 asks for 60)
@@ -567,9 +590,9 @@ int nr_has_window(void) { return front_metal_layer && front_metal_layer() != NUL
 // The game's own pacer (hle_nvn.c, the window's image acquire) on the display's vsyncs, as on iOS with the display link. Before 12-03 it slept to its own clock
 //   while the present gate (vsync_gate) held each frame to Choreographer's vsyncs: two clocks a frame apart beat, and Scarlet's field on the S25+ had a long frame
 //   about every second with vsync pacing (78 over 50 ms in 2 min, "GPU sync" ~41 ms in them) against 27 with pacing off, all of those in one area change.
-//   Now with vsync pacing and Choreographer running, the game starts each frame on a vsync, `vsyncs` 60 Hz refreshes after the last (at once when it is already
+//   Now with vsync pacing and Choreographer running, the game starts each frame on a vsync, the last present's period after the last (at once when it is already
 //   behind). DM_NR_LINK=0: the game's own clock, as before.
-int nr_vsync_wait_ticks(uint64_t ticks, uint64_t timeout_ns);
+int nr_vsync_wait_iv(uint64_t iv, uint64_t timeout_ns);
 int nr_link_active(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_LINK"); on = !(e && !strcmp(e, "0")); }
     if (!on || pace_mode() != 2 || atomic_load(&g_link_rescued)) return 0;
@@ -580,11 +603,9 @@ int nr_link_active(void) {
 int nr_link_wait_tick(int vsyncs, uint64_t timeout_ns) {
     uint64_t vs, r; if (!nr_vsync_get(&vs, &r) || !r) return 0;
     if (vsyncs < 1) vsyncs = 1;
-    // the interval the present gate paces to (the hold the game layer asked for with the last present: a load's hold, the 60 fps controller's 2 slots), at least
-    //   the game's own present interval; in the display's refreshes: 2 at 60 Hz for a 30 fps frame, 4 at 120 Hz
-    uint64_t want = want_frame_ns(), iv = (uint64_t)vsyncs * 16666667ull; if (want > iv) iv = want;
-    uint64_t ticks = (iv + r / 2) / r;
-    return nr_vsync_wait_ticks(ticks ? ticks : 1, timeout_ns);
+    // the interval the present gate paces to: the hold the game layer asked for with the last present (a load's, the frame step's slots at 60 or 120 Hz), a frame
+    //   behind at a change; `vsyncs` 60 Hz refreshes only before the first present
+    return nr_vsync_wait_iv(vp_link_iv(vsyncs, asked_frame_ns(), want_frame_ns()), timeout_ns);
 }
 uint32_t nr_present_qos(void) { return 0; }
 void nr_present_wait(uint64_t ticket) { (void)ticket; }   // (nr_present hands each frame to the queue before it returns)

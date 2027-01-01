@@ -505,8 +505,14 @@ public final class GameMenu {
         heading(a, t(a, "Memory"));
         choice(a, "DM_VK_TEX_QUALITY", t(a, "Textures"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: this phone gets %s", t(a, p[3].equals("half") ? "Half" : "Full")) },
             { "full", t(a, "Full"), t(a, "Full: the game's textures as they are") }, { "half", t(a, "Half"), t(a, "Half: large textures at half size, less memory and GPU work") } });
-        choice(a, "DM_VK_BC_TRANSCODE", t(a, "Texture format"), new String[][] { { "", t(a, "Auto"), t(a, "Auto: compact on GPUs without BC (Mali, Xclipse, PowerVR), converted once and kept") },
-            { "off", t(a, "Full decode"), t(a, "Full decode: more memory, no conversion (Snapdragon is not affected either way)") } });
+        // how the game's textures are read where the graphics chip can not read them itself (DM_VK_BC_TRANSCODE, vk_quirks.h gpu_bc_decoded). Compact works on PowerVR too, which decodes
+        //   by itself (Arceus #32: wrong colours on a Tensor G5), so that its owners can try it; the next start makes the pack then (TexPrefill). Not offered on a Mali that decodes: a
+        //   G615 on Arm's driver before r49 closed the game with it within seconds (#110)
+        String[] tfAuto = { "", t(a, "Auto"), t(a, "Auto: what suits this phone's graphics chip. Most Snapdragons read the game's textures as they are; most other chips get Compact, PowerVR and some Mali-G615 phones Full decode") },
+                 tfKeep = { "on", t(a, "Compact"), t(a, "Compact: converted once and kept, less memory while you play. If not done yet, the next start takes a few minutes and several GB of storage. On PowerVR it is a trial: if colours look wrong, go back to Auto. No effect on most Snapdragons") },
+                 tfFull = { "off", t(a, "Full decode"), t(a, "Full decode: nothing is converted, but the game needs more memory. No effect on most Snapdragons") };
+        boolean g615 = DriverPackages.gpu(a).contains("mali") && SetupActivity.bcWord(GameSettings.dir(a)).equals("decode");
+        choice(a, "DM_VK_BC_TRANSCODE", t(a, "Texture format"), g615 ? new String[][] { tfAuto, tfFull } : new String[][] { tfAuto, tfKeep, tfFull });
     }
     // settings only the older engine reads (nvn_vk.c): hidden while the native renderer draws, where they changed nothing (roadmap S5)
     // Closes the app and opens it again a moment later (an alarm, as the process that asks for the start is the one that ends): the menu's Restart, and

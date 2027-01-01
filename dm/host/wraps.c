@@ -21,6 +21,7 @@ static void za_res_step(uint8_t *c, void *t) {
     if (cur < 0 || cur >= ZR_LEVELS) { g_zr_orig(c, t); return; }
     in.hold = !nr_res_limits(&in.budget, &in.floor, &in.ceiling) || (dm_loading && dm_loading());
     in.heat = nr_res_heat_left ? nr_res_heat_left() : 1; in.target = dm_clock_target_ms ? dm_clock_target_ms() : 0;
+    if (in.target > in.budget) in.target = 0;   // (60 wanted and not reached: the clocks follow the longer frame, and to be as quick as that says nothing about 60)
     int want = zr_judge(&in, cur, least), keep = zr_before(c, want); g_zr_orig(c, t); zr_after(c, keep);
     zr_now s; zr_get(&s); int now; memcpy(&now, c + ZR_LEVEL, 4); stuck = now == want ? 0 : stuck + 1;
     if (stuck < 30) nr_res_game(zr_share(now), now >= s.floor_level);               // (a game that does not follow for a second does not judge: the renderer's own goes on)

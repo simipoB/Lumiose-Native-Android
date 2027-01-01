@@ -4,7 +4,7 @@
 # rewritten modules, hle_oodle.c DM_OODLE_SERVE=BNTX: files that are not textures come back empty, never over the pipe) and every BNTX is handed to tex_prefill on
 # its stdin (u64 length, the bytes; 0 ends). The FlatBuffers layout is shader_split.py's trpfs_jobs / trinity_shaders.
 # Usage: tex_prefill_trinity.py --romfs <RomFS> --tool <tex_prefill> --oodle <dmoodle> --modules <rewritten modules> --out <pack> [-- <more tex_prefill options>]
-#   Progress on stdout as "PROGRESS <packs done>/<packs>"; tex_prefill's own lines follow. Exit 4: the GPU samples BC itself (tex_prefill --gpu-check-only)
+#   Progress on stdout as "PROGRESS <packs done>/<packs>"; tex_prefill's own lines follow. Exit 4: the GPU samples BC itself, 6: the engine decodes them there (tex_prefill --gpu-check-only)
 import argparse, os, struct, subprocess, sys, threading
 
 ONEPACK = b'ONEPACK\0'
@@ -42,7 +42,7 @@ def main():
     if not a.no_gpu_check:
         chk = subprocess.run([a.tool, '--gpu-check-only'], capture_output=True, text=True)
         sys.stdout.write(chk.stdout); sys.stdout.flush()
-        if chk.returncode == 4: return 4
+        if chk.returncode in (4, 6): return chk.returncode
     files = []
     for dp, dn, fn in os.walk(a.romfs):
         for f in fn:

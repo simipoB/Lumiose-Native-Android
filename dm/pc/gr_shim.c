@@ -43,3 +43,6 @@ int golden_be_shot(const tex_t *t, const int crop[4], const char *path) {   // (
     const char *e = getenv("DM_SHOT_TID"); if (e) { static tex_t tt; view_t vv; int hv = 0; if (nr_treg(atoi(e), &tt, &vv, &hv)) return nr_golden_shot(&tt, NULL, path); }
     return nr_golden_shot(t, crop, path); }
 int golden_be_tex_fill(const golden_texi *h, const uint8_t *data, size_t n) { return nr_golden_tex_fill(h, data, n); }
+#include <stdint.h>
+#include <stdlib.h>
+__attribute__((weak, noreturn)) void gr_za_unmapped(uint64_t off) { (void)off; abort(); }   // (gr_hooks.c, the phone only: no game code here)

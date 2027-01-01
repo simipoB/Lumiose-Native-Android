@@ -7,7 +7,8 @@
 //   at upload as before); so is anything other than a plain 2D texture.
 //   The pack (DMTP): a 64-byte header, the converted levels one after another (16-byte aligned), then the index, sorted by key: { key, offset, size }.
 //   tex_prefill (--romfs <dir> | --stdin) --out <file> [--gpu-check] [--astc 0|1] [--fast 0|1] [--threads N] [--top-skip N] [--max-mb N]
-//     --gpu-check: the phone's Vulkan driver asked first: exit 4 (nothing written) where it has BC textures; its ASTC sets --astc
+//     --gpu-check: the phone's Vulkan driver asked first: exit 4 (nothing written) where it has BC textures, exit 6 where it has none but the engine decodes them (PowerVR,
+//       the Mali-G615 on Arm's driver before r49, DM_VK_BC_TRANSCODE=off: vk_quirks.h gpu_bc_decoded, the engine's own question); its ASTC sets --astc
 //     --astc: the GPU has ASTC (part of the key: BC7 goes to ASTC there); --top-skip N: level 0 left out of textures N texels or more on a side (the engine's
 //     DM_NR_TEX_LOD=1 never uploads it); --max-mb: stop adding once the pack holds this much. Progress on stdout ("PROGRESS <packs done>/<packs>", as the setup screen reads it), figures at the end
 #include "nvn_deswizzle.h"
@@ -15,6 +16,7 @@
 #include "nvn_fmt_vk.h"
 #include "etc_encode.h"
 #include "tex_cache.h"
+#include "../nvn/vk_quirks.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -210,8 +212,10 @@ static void read_stdin(void) {
     }
     pthread_mutex_lock(&g_qmu); g_qend = 1; pthread_cond_broadcast(&g_qcv); pthread_mutex_unlock(&g_qmu);
 }
-// --gpu-check: what the phone's Vulkan driver says, as the engine will see it (nr_core.c): 4 = it has BC textures (nothing to convert), else ASTC LDR decides --astc.
-//   -1: no answer (no Vulkan, no device): the caller decides
+// --gpu-check: what the phone's Vulkan driver says, as the engine will see it (nr_core.c): 4 = it has BC textures (nothing to convert), 6 = the engine decodes them on this
+//   GPU and would never open the pack (12-31: PowerVR and the Mali-G615 on r44 were given minutes of work and 6-10 GB for nothing), else ASTC LDR decides --astc.
+//   -1: no answer (no Vulkan, no device): the caller decides. The phone's own driver is asked, never a driver package (gpu_id.custom 0)
+void nr_test_gpu_ident(VkPhysicalDeviceProperties *p, int *driver_id, char *driver_info, size_t n) __attribute__((weak));   // (PC tests: another GPU's identity, as nr_quirk.c)
 static int gpu_check(int *astc) {
     void *h = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL); if (!h) h = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL); if (!h) return -1;
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)dlsym(h, "vkGetInstanceProcAddr"); if (!gipa) return -1;
@@ -226,10 +230,14 @@ static int gpu_check(int *astc) {
     uint32_t n = 1; VkPhysicalDevice pd; int r = -1;
     if (ep && gf && gp && ep(in, &n, &pd) >= 0 && n >= 1) {
         VkPhysicalDeviceFeatures f; gf(pd, &f); VkPhysicalDeviceProperties pr; gp(pd, &pr);
+        if (nr_test_gpu_ident) { int did = -1; char info[VK_MAX_DRIVER_INFO_SIZE] = ""; nr_test_gpu_ident(&pr, &did, info, sizeof info); }
         const char *nb = getenv("DM_VK_NO_BC"); if ((nb && atoi(nb)) || getenv("DM_NR_NO_BC")) f.textureCompressionBC = VK_FALSE;   // (the engine's test switches: the path of GPUs without BC on any GPU, nr_core.c)
         *astc = f.textureCompressionASTC_LDR != 0; r = f.textureCompressionBC ? 4 : 0;
         printf("GPU %s: BC textures %s, ETC2 %s, ASTC %s\n", pr.deviceName, f.textureCompressionBC ? "yes" : "no", f.textureCompressionETC2 ? "yes" : "no", f.textureCompressionASTC_LDR ? "yes" : "no");
+        gpu_id g = { .api = pr.apiVersion, .vendor = pr.vendorID, .driver_version = pr.driverVersion, .driver_id = -1 }; snprintf(g.name, sizeof g.name, "%s", pr.deviceName);
         if (!r && !f.textureCompressionETC2) r = 4;   // (no ETC2 either: the engine decodes, nothing it would read from here)
+        else if (!r && gpu_bc_decoded(&g)) { r = 6; const char *e = getenv("DM_VK_BC_TRANSCODE");
+            printf("the engine decodes BC textures on this GPU (%s): converted ones would not be read\n", e ? "DM_VK_BC_TRANSCODE=off" : "its rule for it, vk_quirks.h; DM_VK_BC_TRANSCODE=on converts"); }
     }
     if (di) di(in, NULL);
     return r;
@@ -240,10 +248,10 @@ static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
 int main(int argc, char **argv) {
     const char *romfs = NULL, *out = NULL; int threads = 0, from_stdin = 0; long max_mb = 0;
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--stdin")) { from_stdin = 1; for (int k = i; k + 1 < argc; k++) argv[k] = argv[k + 1]; argc--; break; }
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--gpu-check-only")) { int a = 1, r = gpu_check(&a); return r == 4 ? 4 : r < 0 ? 5 : 0; }   // (tex_prefill_trinity.py asks before it starts)
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--gpu-check-only")) { int a = 1, r = gpu_check(&a); return r < 0 ? 5 : r; }   // (tex_prefill_trinity.py asks before it starts)
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--gpu-check")) {   // (first: --astc after it still wins)
         for (int k = i; k + 1 < argc; k++) argv[k] = argv[k + 1]; argc--;
-        int a = 1, r = gpu_check(&a); if (r == 4) { printf("DONE nothing to convert: this GPU samples BC textures itself\n"); return 4; }
+        int a = 1, r = gpu_check(&a); if (r == 4 || r == 6) { printf("DONE nothing to convert: %s\n", r == 4 ? "this GPU samples BC textures itself" : "the engine decodes them on this GPU"); return r; }
         if (r == 0) g_astc = a; break; }
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--romfs")) romfs = argv[i + 1]; else if (!strcmp(argv[i], "--out")) out = argv[i + 1];

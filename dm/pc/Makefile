@@ -69,7 +69,12 @@ $(OUT)/grobj/gr_shim.o: gr_shim.c $(GEN) $(NR)/nr.h
 $(OUT)/golden_play_gr: $(OUT)/obj/golden_play.o $(GROBJ) $(NRNOSHIM) $(NRHELP) $(MOOBJ)
 	$(CC) -o $@ $^ $(LIBS)
 gr: $(OUT)/golden_play_gr
+# gr_frames: many live frames shaped like the game's through gr (dm/gfx/golden/gr_frames.c): what gr leaves out between frames, and its time a frame
+#   bash build.sh frames
+$(OUT)/gr_frames: $(OUT)/obj/gr_frames.o $(GROBJ) $(NRNOSHIM) $(NRHELP) $(MOOBJ) $(SYNTH_SH)
+	$(CC) -o $@ $(filter-out %.spv,$^) $(LIBS)
+frames: $(OUT)/gr_frames
 clean:
 	rm -rf $(OUT)
 -include $(wildcard $(OUT)/obj/*.d $(OUT)/nobj/*.d)
-.PHONY: all clean native gr
+.PHONY: all clean native gr frames

@@ -29,7 +29,8 @@ struct qt_set { const char *env, *val; };
 // The settings for a game at a tier, into out (at most 8); returns how many. sd8: the chip's profile is sd8 (the only one the two measured settings ran on)
 static int qt_settings(int game, int tier, int sd8, struct qt_set *out) {
     int n = 0;
-    // anisotropic filtering at least 8x on top, 4x on mid, 2x on low (nr_tex.c DM_NR_ANISO_MIN: the games ask for little; distant ground and paths stay sharp)
+    // anisotropic filtering at least 8x on top, 4x on mid, 2x on low (nr_tex.c DM_NR_ANISO_MIN: the games ask for little; distant ground and paths stay sharp;
+    //   a Mali half of the first two: nr_tex.c aniso_min)
     out[n++] = (struct qt_set){ "DM_NR_ANISO_MIN", tier == QT_TOP ? "8" : tier == QT_MID ? "4" : "2" };
     // S25+ only so far: 2 recording threads (nr_mt.c DM_NR_MT) and, in Scarlet / Violet, the fence lag (hle_nvn.c DM_NVN_SYNC_LAG; battles not checked yet)
     if (sd8 && tier == QT_TOP) {
@@ -84,7 +85,9 @@ static int qt_res_settings(int tier, struct qt_set *out) {
 // The engine's own work-savers, every tier (12-07, the user: on by default): loads left out (gr_vk.c DM_GR_LOADSKIP), eco CPU placement (android_main.c
 //   DM_CPU_ECO), pre-rotation (nr_api.c DM_NR_PRETRANSFORM), the swapchain at most 1080 rows (DM_NR_SC_LIMIT), 2 audio periods a batch (hle_audren.c
 //   DM_AUDIO_BATCH); top tier also gets the lighter shadow filters (mid / low have them from qt_settings). Each only where the player left it unset
-static int qt_engine_settings(int tier, struct qt_set *out) {
+// An Exynos with Samsung's own GPU (Xclipse), by ro.soc.model: the 2200 and later (s5e99xx), the 1480, 1580 and 1680 (s5e8845, s5e8855, s5e8865). The others have a Mali
+static int qt_xclipse(const char *soc) { return soc && (!strncasecmp(soc, "s5e99", 5) || !strncasecmp(soc, "s5e8845", 7) || !strncasecmp(soc, "s5e8855", 7) || !strncasecmp(soc, "s5e8865", 7)); }
+static int qt_engine_settings(int tier, int xclipse, struct qt_set *out) {
     int n = 0;
     out[n++] = (struct qt_set){ "DM_GR_LOADSKIP", "1" };
     out[n++] = (struct qt_set){ "DM_CPU_ECO", "1" };
@@ -94,7 +97,11 @@ static int qt_engine_settings(int tier, struct qt_set *out) {
     if (tier == QT_TOP) out[n++] = (struct qt_set){ "DM_NR_LIGHT_SHADERS", "1" };
     // mid / low: fragment float maths at 16 bits where the range guard allows (nr_shader.c DM_NR_FS_RELAXED=2, nvn_spv.c spv_relaxed: positions, depth, coordinates,
     //   divisions and normalisations stay 32-bit). Mali and mid-range Adreno run 16-bit at about twice the rate; the Adreno 830 gained 1 % (11-24), so top stays as is
-    if (tier != QT_TOP) out[n++] = (struct qt_set){ "DM_NR_FS_RELAXED", "2" };
+    // Not on Samsung's Xclipse: Pokemon in the overworld came out black by the angle seen from there (Galar #473, Xclipse 530), and its 16-bit maths is the suspect
+    if (tier != QT_TOP && !xclipse) out[n++] = (struct qt_set){ "DM_NR_FS_RELAXED", "2" };
+    // top: a Mali keeps it (12-31; Graphics High, and Sword / Shield's Auto on a Dimensity 9000 and later, took it away). Which GPU this is shows only once Vulkan runs:
+    //   nr_shader.c nr_fs_relaxed takes this one on a Mali, where DM_NR_FS_RELAXED is not set (=0 in env.txt: 32-bit)
+    if (tier == QT_TOP) out[n++] = (struct qt_set){ "DM_NR_FS_RELAXED_MALI", "2" };
     return n;
 }
 // Whether the tier may set a setting whose current value is cur (NULL: unset). lite: the fps guard set it (DM_LITE_AUTO=1, Sword / Shield's shadows low and draw
